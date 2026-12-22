@@ -1,0 +1,18 @@
+# Binarios compilados
+Meteoryn
+Meteoryn.exe
+*.exe
+
+# Salidas de Go
+/bin/
+/dist/
+
+# IDE
+.idea/
+.vscode/
+*.user
+
+# Secretos locales — NUNCA commitear
+.env
+*.env
+secrets.*

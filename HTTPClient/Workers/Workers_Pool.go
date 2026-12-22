@@ -1,0 +1,647 @@
+// Package workers implementa un pool concurrente de httpclient.Session
+// con backpressure real para miles de goroutines.
+//
+// Problema resuelto: con N workers llamando Do() simultáneamente, sin
+// límite de concurrencia se saturan sockets/FDs del OS y el scheduler
+// de Go. El semáforo (sem) actúa como cola de espera eficiente:
+// las goroutines excedentes bloquean en un channel sin costo de CPU.
+//
+// Cada Do/Run adquiere una Session sana del LifecycleManager, la usa
+// y la devuelve (o la retira si está insana). Las sesiones conservan
+// su transporte keep-alive, cookie jar eTLD+1, proxy y stickyID.
+package workers
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	httpclient "RABBIT/HTTPClient"
+	parametros "RABBIT/HTTPClient/Parametros"
+)
+
+// Job es una unidad de trabajo ejecutada con una Session del pool.
+// Puede encadenar varias s.Do() dentro del mismo contexto de sesión
+// (cookies, keep-alive y stickyID se conservan durante todo el Job).
+type Job func(ctx context.Context, s *httpclient.Session) (*httpclient.Result, error)
+
+// PoolOptions configura el escalado del pool.
+type PoolOptions struct {
+	// MaxInFlight limita cuántos Do()/Run() concurrentes se permiten.
+	// 0 = PoolSize*4 (o 100 si PoolSize<=0).
+	MaxInFlight int
+}
+
+// Pool administra la concurrencia global y el ciclo de vida de sesiones.
+type Pool struct {
+	cfg         *parametros.Config
+	lifecycle   *httpclient.LifecycleManager
+	sessionOpts []httpclient.SessionOption
+
+	// sem es el techo duro de concurrencia (cap = maxInFlight).
+	// limit es el techo dinámico del auto-throttle (<= maxInFlight);
+	// inFlight cuenta los requests ejecutándose ahora mismo.
+	sem       chan struct{}
+	maxFlight int
+	limit     atomic.Int64
+	inFlight  atomic.Int64
+	wake      chan struct{}
+
+	closed       atomic.Bool
+	stopThrottle chan struct{}
+	throttleWg   sync.WaitGroup
+	cb           *httpclient.HostCircuitBreaker
+	latency      *httpclient.LatencyTracker
+
+	totalRequests   atomic.Uint64
+	succRequests    atomic.Uint64
+	failRequests    atomic.Uint64
+	rateLimited     atomic.Uint64
+	retries         atomic.Uint64
+	timeouts        atomic.Uint64
+	connErrors      atomic.Uint64
+	pendingRequests atomic.Int64
+	executingReqs   atomic.Int64
+	activeSessions  atomic.Int64
+	bytesSent       atomic.Uint64
+	bytesReceived   atomic.Uint64
+	// infraErrors cuenta SOLO fallos de transporte/lectura a nivel
+	// Session (no respuestas HTTP ni errores de lógica del job).
+	// Es la señal del auto-throttle: si la infra sufre, bajar
+	// concurrencia; errores de app no deben estrangular el pool.
+	infraErrors atomic.Uint64
+
+	lastRPSCheck          time.Time
+	startedAt             time.Time
+	lastReqSnapshot       uint64
+	lastBytesSentSnapshot uint64
+	lastBytesRecvSnapshot uint64
+	calculatedRPS         float64
+	calculatedSentMBps    float64
+	calculatedRecvMBps    float64
+	rpsMu                 sync.Mutex
+}
+
+// New crea un pool listo para producción. cfg nil = parametros.Default().
+// sessionOpts se propagan a cada Session creada por el lifecycle
+// (proxies, proxy source, identity, connection mode, etc.).
+func New(cfg *parametros.Config, opts PoolOptions, sessionOpts ...httpclient.SessionOption) (*Pool, error) {
+	if cfg == nil {
+		cfg = parametros.Default()
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("workers: config inválida: %w", err)
+	}
+
+	cfgCopy := cfg.Clone()
+
+	maxInFlight := opts.MaxInFlight
+	if maxInFlight <= 0 {
+		maxInFlight = cfgCopy.Worker.MaxInFlight
+	}
+	if maxInFlight <= 0 {
+		maxInFlight = cfgCopy.Worker.PoolSize * 4
+		if maxInFlight <= 0 {
+			maxInFlight = 100
+		}
+	}
+
+	// Rate limiters/breaker/tracker compartidos: una instancia por
+	// pool para que los límites y métricas sean globales (no por
+	// sesión). Se anteponen a sessionOpts para que un
+	// WithRateLimiter/WithCircuitBreaker/... explícito del caller
+	// pueda sobreescribirlos.
+	poolOpts := sessionOpts
+	pre := make([]httpclient.SessionOption, 0, 4)
+	var cb *httpclient.HostCircuitBreaker
+	latency := httpclient.NewLatencyTracker(0)
+	if cfgCopy.Worker.CircuitBreakerFailures > 0 {
+		cb = httpclient.NewHostCircuitBreaker(
+			cfgCopy.Worker.CircuitBreakerFailures,
+			cfgCopy.Worker.CircuitBreakerCooldown)
+		pre = append(pre, httpclient.WithCircuitBreaker(cb))
+	}
+	pre = append(pre, httpclient.WithLatencyTracker(latency))
+	if cfgCopy.Worker.RateLimitGlobalPerSec > 0 {
+		burst := cfgCopy.Worker.RateLimitGlobalBurst
+		if burst <= 0 {
+			burst = cfgCopy.Worker.PoolSize / 2
+			if burst < 1 {
+				burst = 1
+			}
+		}
+		pre = append(pre, httpclient.WithGlobalRateLimiter(
+			httpclient.NewHostRateLimiter(cfgCopy.Worker.RateLimitGlobalPerSec, burst)))
+	}
+	if cfgCopy.Worker.RateLimitPerHost > 0 {
+		pre = append(pre, httpclient.WithRateLimiter(
+			httpclient.NewHostRateLimiter(cfgCopy.Worker.RateLimitPerHost, cfgCopy.Worker.RateLimitBurst)))
+	}
+	if len(pre) > 0 {
+		poolOpts = append(pre, sessionOpts...)
+	}
+
+	lifecycle, err := httpclient.NewLifecycleManager(cfgCopy, cfgCopy.Worker.PoolSize, poolOpts...)
+	if err != nil {
+		return nil, fmt.Errorf("workers: creando lifecycle manager: %w", err)
+	}
+
+	p := &Pool{
+		cfg:          cfgCopy,
+		lifecycle:    lifecycle,
+		sessionOpts:  poolOpts,
+		sem:          make(chan struct{}, maxInFlight),
+		maxFlight:    maxInFlight,
+		wake:         make(chan struct{}, 1),
+		stopThrottle: make(chan struct{}),
+		cb:           cb,
+		latency:      latency,
+		startedAt:    time.Now(),
+	}
+	p.limit.Store(int64(maxInFlight))
+	if cfgCopy.Worker.AutoThrottle {
+		p.throttleWg.Add(1)
+		go p.throttleLoop()
+	}
+	return p, nil
+}
+
+// throttleLoop evalúa cada 2s la tasa de errores reciente y ajusta
+// el límite dinámico de concurrencia: si falla mucho, reduce; si va
+// bien, recupera hacia maxInFlight. Acotado entre 4 y maxInFlight.
+func (p *Pool) throttleLoop() {
+	defer p.throttleWg.Done()
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+
+	var lastTotal, lastErr uint64
+	for {
+		select {
+		case <-p.stopThrottle:
+			return
+		case <-ticker.C:
+		}
+
+		total := p.totalRequests.Load()
+		// infraErrors = fallos de transporte por intento de request
+		// (vía delta de SessionStats.Errors). No incluye respuestas
+		// HTTP ni errores de lógica del job.
+		errs := p.infraErrors.Load()
+		dTotal := total - lastTotal
+		dErr := errs - lastErr
+		lastTotal, lastErr = total, errs
+
+		if dTotal < 10 {
+			continue // muestra insuficiente: no tocar el límite
+		}
+
+		cur := p.limit.Load()
+		rate := float64(dErr) / float64(dTotal)
+		switch {
+		case rate > 0.4:
+			// Estrangulamiento: -25% por tick, suelo en 4.
+			next := cur * 3 / 4
+			if min := int64(4); next < min {
+				next = min
+			}
+			if next < cur {
+				p.limit.Store(next)
+			}
+		case rate < 0.05 && cur < int64(p.maxFlight):
+			// Recuperación suave: +10% por tick.
+			next := cur + cur/10 + 1
+			if max := int64(p.maxFlight); next > max {
+				next = max
+			}
+			p.limit.Store(next)
+		}
+		// Despertar a los que esperan slot por si el límite bajó/subió.
+		select {
+		case p.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// acquireSlot bloquea hasta obtener un slot de concurrencia o hasta
+// que el contexto se cancele (backpressure real). El límite efectivo
+// es min(limit dinámico del auto-throttle, cap(sem)).
+func (p *Pool) acquireSlot(ctx context.Context) error {
+	p.pendingRequests.Add(1)
+	defer p.pendingRequests.Add(-1)
+
+	for {
+		if p.closed.Load() {
+			return parametros.ErrPoolClosed
+		}
+		// Gate del límite dinámico: solo intentar el semáforo si hay
+		// cupo según inFlight < limit. El overshoot entre el check y
+		// el Add está acotado por la concurrencia real de goroutines.
+		if p.inFlight.Load() < p.limit.Load() {
+			select {
+			case p.sem <- struct{}{}:
+				p.inFlight.Add(1)
+				p.executingReqs.Add(1)
+				p.activeSessions.Add(1)
+				p.totalRequests.Add(1)
+				return nil
+			default:
+			}
+		}
+		select {
+		case <-ctx.Done():
+			p.timeouts.Add(1)
+			return ctx.Err()
+		case <-p.wake:
+			// releaseSlot o throttleLoop avisaron: reintentar.
+		case <-time.After(200 * time.Millisecond):
+			// Tick de seguridad por si una señal se perdió.
+		}
+	}
+}
+
+func (p *Pool) releaseSlot() {
+	select {
+	case <-p.sem:
+		p.inFlight.Add(-1)
+		p.executingReqs.Add(-1)
+		p.activeSessions.Add(-1)
+		select {
+		case p.wake <- struct{}{}:
+		default:
+		}
+	default:
+	}
+}
+
+// acquireSession obtiene una sesión sana del lifecycle.
+func (p *Pool) acquireSession(ctx context.Context) (*httpclient.SessionHandle, error) {
+	return p.lifecycle.Acquire(ctx)
+}
+
+// releaseSession devuelve la sesión al lifecycle con el resultado.
+func (p *Pool) releaseSession(h *httpclient.SessionHandle, execErr error) {
+	if h == nil {
+		return
+	}
+	if execErr == nil {
+		p.succRequests.Add(1)
+	} else {
+		p.failRequests.Add(1)
+		if errors.Is(execErr, context.DeadlineExceeded) {
+			p.timeouts.Add(1)
+		}
+	}
+	p.lifecycle.Release(h, execErr)
+}
+
+// Do ejecuta UNA petición Spec con una sesión del pool.
+// Los reintentos internos de la petición los gestiona Session.Do
+// según cfg.Retry (Spec.MaxAttempts puede sobreescribirlos).
+func (p *Pool) Do(ctx context.Context, spec httpclient.Spec) (*httpclient.Result, error) {
+	if p.closed.Load() {
+		return nil, parametros.ErrPoolClosed
+	}
+	if err := p.acquireSlot(ctx); err != nil {
+		return nil, fmt.Errorf("workers: backpressure - %w: %v", parametros.ErrBackpressureTimeout, err)
+	}
+	defer p.releaseSlot()
+
+	if p.closed.Load() {
+		return nil, parametros.ErrPoolClosed
+	}
+
+	handle, err := p.acquireSession(ctx)
+	if err != nil {
+		p.connErrors.Add(1)
+		return nil, fmt.Errorf("workers: obteniendo sesión: %w", err)
+	}
+
+	var execErr error
+	defer func() { p.releaseSession(handle, execErr) }()
+
+	// Delta de stats de sesión: captura bytes/retries de TODOS los
+	// requests e intentos del Do (no solo del último Result).
+	before := handle.Session.Stats()
+	res, execErr := handle.Session.Do(ctx, spec)
+	p.accountSessionDelta(before, handle.Session.Stats())
+	p.accountResult(res, execErr)
+	return res, execErr
+}
+
+// Run ejecuta un Job con una sesión gestionada del pool. El Job se
+// ejecuta exactamente una vez; si encadena varias s.Do(), todas
+// comparten cookies/keep-alive/stickyID de la misma sesión.
+func (p *Pool) Run(ctx context.Context, job Job) (*httpclient.Result, error) {
+	if p.closed.Load() {
+		return nil, parametros.ErrPoolClosed
+	}
+	if err := p.acquireSlot(ctx); err != nil {
+		return nil, fmt.Errorf("workers: backpressure - %w: %v", parametros.ErrBackpressureTimeout, err)
+	}
+	defer p.releaseSlot()
+
+	if p.closed.Load() {
+		return nil, parametros.ErrPoolClosed
+	}
+
+	handle, err := p.acquireSession(ctx)
+	if err != nil {
+		p.connErrors.Add(1)
+		return nil, fmt.Errorf("workers: obteniendo sesión: %w", err)
+	}
+
+	var execErr error
+	defer func() { p.releaseSession(handle, execErr) }()
+
+	// Delta de stats: un Job puede encadenar varias s.Do(); los bytes
+	// y retries de TODAS ellas se agregan, no solo del Result final.
+	before := handle.Session.Stats()
+	res, execErr := job(ctx, handle.Session)
+	p.accountSessionDelta(before, handle.Session.Stats())
+	p.accountResult(res, execErr)
+	return res, execErr
+}
+
+// DoBatch ejecuta varios Specs con UNA sola sesión del pool: una
+// única adquisición de slot y sesión, los requests comparten
+// cookies/keep-alive/stickyID y el costo de acquire/release se paga
+// una vez. Cada spec conserva sus propios reintentos internos.
+//
+// Continúa aunque un spec falle (los resultados fallidos quedan en
+// nil); devuelve los resultados en el mismo orden y un error
+// agregado (errors.Join) con todos los fallos. Si ctx se cancela a
+// mitad, se detiene y devuelve lo acumulado.
+func (p *Pool) DoBatch(ctx context.Context, specs []httpclient.Spec) ([]*httpclient.Result, error) {
+	if p.closed.Load() {
+		return nil, parametros.ErrPoolClosed
+	}
+	results := make([]*httpclient.Result, len(specs))
+	if len(specs) == 0 {
+		return results, nil
+	}
+	if err := p.acquireSlot(ctx); err != nil {
+		return nil, fmt.Errorf("workers: backpressure - %w: %v", parametros.ErrBackpressureTimeout, err)
+	}
+	defer p.releaseSlot()
+
+	if p.closed.Load() {
+		return nil, parametros.ErrPoolClosed
+	}
+
+	handle, err := p.acquireSession(ctx)
+	if err != nil {
+		p.connErrors.Add(1)
+		return nil, fmt.Errorf("workers: obteniendo sesión: %w", err)
+	}
+
+	var execErr error
+	defer func() { p.releaseSession(handle, execErr) }()
+
+	before := handle.Session.Stats()
+	var errs []error
+	for i := range specs {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
+		res, derr := handle.Session.Do(ctx, specs[i])
+		results[i] = res
+		if derr != nil {
+			errs = append(errs, fmt.Errorf("spec[%d] %s: %w", i, specs[i].URL, derr))
+		}
+	}
+	p.accountSessionDelta(before, handle.Session.Stats())
+
+	// Métricas de resultado: si todos fallaron, execErr != nil para
+	// que la sesión se evalúe como fallida; si hubo al menos un
+	// éxito, la sesión está sana.
+	var firstErr error
+	ok := false
+	for _, res := range results {
+		if res != nil {
+			ok = true
+			break
+		}
+	}
+	if !ok && len(errs) > 0 {
+		firstErr = errs[0]
+	}
+	p.accountResult(nil, firstErr)
+	execErr = firstErr
+
+	return results, errors.Join(errs...)
+}
+
+// accountSessionDelta agrega al pool los bytes y retries acumulados
+// por la sesión entre dos snapshots de Stats(). Cubre todos los
+// intentos de retry y todos los s.Do() de un Job.
+func (p *Pool) accountSessionDelta(before, after httpclient.SessionStats) {
+	if after.BytesOut > before.BytesOut {
+		p.bytesSent.Add(after.BytesOut - before.BytesOut)
+	}
+	if after.BytesIn > before.BytesIn {
+		p.bytesReceived.Add(after.BytesIn - before.BytesIn)
+	}
+	if after.Retries > before.Retries {
+		p.retries.Add(after.Retries - before.Retries)
+	}
+	if after.Errors > before.Errors {
+		p.infraErrors.Add(after.Errors - before.Errors)
+	}
+}
+
+// accountResult agrega métricas de rate-limit y errores.
+// Los bytes ya se contabilizaron vía accountSessionDelta.
+func (p *Pool) accountResult(res *httpclient.Result, execErr error) {
+	if execErr == nil {
+		return
+	}
+	p.connErrors.Add(1)
+	if errors.Is(execErr, parametros.ErrRateLimitExceeded) {
+		p.rateLimited.Add(1)
+	}
+	if errors.Is(execErr, context.DeadlineExceeded) {
+		p.timeouts.Add(1)
+	}
+}
+
+// Metrics devuelve las métricas agregadas del pool.
+func (p *Pool) Metrics() (total, success, failure uint64) {
+	return p.totalRequests.Load(), p.succRequests.Load(), p.failRequests.Load()
+}
+
+// HTTPDetailedMetrics encapsula el estado completo del subsistema HTTP.
+type HTTPDetailedMetrics struct {
+	CreatedSessions uint64
+	ReusedSessions  uint64
+	RetiredSessions uint64
+	ActiveSessions  int
+	PendingRequests int
+	ExecutingReqs   int
+	RPS             float64
+	TotalRequests   uint64
+	SuccessRequests uint64
+	FailureRequests uint64
+	Timeouts        uint64
+	Retries         uint64
+	ConnErrors      uint64
+	RateLimited     uint64
+	// InFlightLimit es el límite dinámico actual del auto-throttle
+	// (<= MaxInFlight). InFlightLimit == Capacity cuando no hay
+	// auto-throttle o el sistema está sano.
+	InFlightLimit int64   `json:"in_flight_limit"`
+	TotalBytesMB  float64 // alias de TotalBytesReceivedMB (compatibilidad)
+	// Bytes y throughput: enviados = requests, recibidos = bodies.
+	TotalBytesSentMB     float64
+	TotalBytesReceivedMB float64
+	ThroughputSentMBps   float64
+	ThroughputRecvMBps   float64
+}
+
+// GetDetailedMetrics captura todas las métricas en tiempo real.
+func (p *Pool) GetDetailedMetrics() HTTPDetailedMetrics {
+	active := int(p.activeSessions.Load())
+	if active < 0 {
+		active = 0
+	}
+	pending := int(p.pendingRequests.Load())
+	if pending < 0 {
+		pending = 0
+	}
+	executing := int(p.executingReqs.Load())
+	if executing < 0 {
+		executing = 0
+	}
+
+	total, succ, fail := p.Metrics()
+	sentNow := p.bytesSent.Load()
+	recvNow := p.bytesReceived.Load()
+
+	p.rpsMu.Lock()
+	now := time.Now()
+	if p.lastRPSCheck.IsZero() {
+		// Primera lectura: usar la ventana desde la creación del pool
+		// para que runs cortos reporten RPS/throughput útiles.
+		base := p.startedAt
+		if base.IsZero() {
+			base = now
+		}
+		elapsed := now.Sub(base).Seconds()
+		if elapsed < 0.001 {
+			elapsed = 0.001
+		}
+		p.calculatedRPS = float64(total) / elapsed
+		p.calculatedSentMBps = float64(sentNow) / (1024 * 1024) / elapsed
+		p.calculatedRecvMBps = float64(recvNow) / (1024 * 1024) / elapsed
+		p.lastRPSCheck = now
+		p.lastReqSnapshot = total
+		p.lastBytesSentSnapshot = sentNow
+		p.lastBytesRecvSnapshot = recvNow
+	} else if elapsed := now.Sub(p.lastRPSCheck).Seconds(); elapsed >= 0.5 {
+		p.calculatedRPS = float64(total-p.lastReqSnapshot) / elapsed
+		p.calculatedSentMBps = float64(sentNow-p.lastBytesSentSnapshot) / (1024 * 1024) / elapsed
+		p.calculatedRecvMBps = float64(recvNow-p.lastBytesRecvSnapshot) / (1024 * 1024) / elapsed
+		p.lastRPSCheck = now
+		p.lastReqSnapshot = total
+		p.lastBytesSentSnapshot = sentNow
+		p.lastBytesRecvSnapshot = recvNow
+	}
+	rps := p.calculatedRPS
+	sentMBps := p.calculatedSentMBps
+	recvMBps := p.calculatedRecvMBps
+	p.rpsMu.Unlock()
+
+	sentMB := float64(sentNow) / (1024 * 1024)
+	recvMB := float64(recvNow) / (1024 * 1024)
+
+	var created, reused, retired uint64
+	if p.lifecycle != nil {
+		created, reused, retired, _ = p.lifecycle.Stats()
+	}
+
+	return HTTPDetailedMetrics{
+		CreatedSessions:      created,
+		ReusedSessions:       reused,
+		RetiredSessions:      retired,
+		ActiveSessions:       active,
+		PendingRequests:      pending,
+		ExecutingReqs:        executing,
+		RPS:                  rps,
+		TotalRequests:        total,
+		SuccessRequests:      succ,
+		FailureRequests:      fail,
+		Timeouts:             p.timeouts.Load(),
+		Retries:              p.retries.Load(),
+		ConnErrors:           p.connErrors.Load(),
+		RateLimited:          p.rateLimited.Load(),
+		InFlightLimit:        p.limit.Load(),
+		TotalBytesMB:         recvMB,
+		TotalBytesSentMB:     sentMB,
+		TotalBytesReceivedMB: recvMB,
+		ThroughputSentMBps:   sentMBps,
+		ThroughputRecvMBps:   recvMBps,
+	}
+}
+
+// ResetPool purga las sesiones en espera para que las siguientes
+// peticiones creen sesiones nuevas (nuevos sockets/TLS/cookies).
+func (p *Pool) ResetPool() int {
+	if p.lifecycle == nil {
+		return 0
+	}
+	return p.lifecycle.FlushSessions()
+}
+
+// InFlight retorna cuántos requests están actualmente en vuelo.
+func (p *Pool) InFlight() int { return int(p.inFlight.Load()) }
+
+// InFlightLimit retorna el límite dinámico de concurrencia actual
+// (lo que el auto-throttle permite ahora mismo).
+func (p *Pool) InFlightLimit() int { return int(p.limit.Load()) }
+
+// Capacity retorna el límite configurado de concurrencia global.
+func (p *Pool) Capacity() int { return p.maxFlight }
+
+// CircuitBreaker expone el breaker compartido del pool (nil si está
+// desactivado). Permite consultar IsOpen(host) desde fuera.
+func (p *Pool) CircuitBreaker() *httpclient.HostCircuitBreaker { return p.cb }
+
+// LatencyTracker expone el tracker de latencias p50/p95/p99 por host.
+func (p *Pool) LatencyTracker() *httpclient.LatencyTracker { return p.latency }
+
+// MetricsJSON devuelve las métricas detalladas + percentiles de
+// latencia por host + límite dinámico en JSON. Formato pensado para
+// endpoints /metrics o volcado periódico a archivo.
+func (p *Pool) MetricsJSON() ([]byte, error) {
+	type payload struct {
+		HTTPDetailedMetrics
+		Latency map[string]httpclient.LatencyPercentiles `json:"latency"`
+	}
+	m := p.GetDetailedMetrics()
+	lat := map[string]httpclient.LatencyPercentiles{}
+	if p.latency != nil {
+		lat = p.latency.Snapshot()
+	}
+	return json.Marshal(payload{HTTPDetailedMetrics: m, Latency: lat})
+}
+
+// Close cierra el pool y todas sus sesiones.
+func (p *Pool) Close() {
+	if !p.closed.CompareAndSwap(false, true) {
+		return
+	}
+	close(p.stopThrottle)
+	p.throttleWg.Wait()
+	if p.lifecycle != nil {
+		p.lifecycle.Close()
+	}
+}
+
+// Lifecycle expone el gestor de sesiones para casos avanzados
+// (p.ej. adquirir una sesión manual y encadenar requests con Run).
+func (p *Pool) Lifecycle() *httpclient.LifecycleManager { return p.lifecycle }
