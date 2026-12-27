@@ -1,7 +1,9 @@
 package geo
 
 import (
+	"bufio"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 
@@ -575,6 +577,40 @@ func (d *CountryDetector) DetectNormalized(rawLine string, format InputFormat, p
 		Confidence: ulp.Confidence,
 		Conflict:   ulp.Conflict,
 	}, nil
+}
+
+// SampleCountries lee hasta maxSamples líneas no vacías desde r en streaming
+// (sin cargar el contenido en RAM) y devuelve el conteo por país junto con el
+// país mayoritario. Cada línea se clasifica con Detect, que resuelve en un solo
+// paso tags explícitos, formato ULP y combos email:pass.
+func (d *CountryDetector) SampleCountries(r io.Reader, maxSamples int) (map[CountryCode]int, CountryCode) {
+	if maxSamples <= 0 {
+		maxSamples = 20000
+	}
+
+	counts := make(map[CountryCode]int)
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+
+	sampled := 0
+	for scanner.Scan() && sampled < maxSamples {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		sampled++
+		counts[d.Detect(line)]++
+	}
+
+	var top CountryCode
+	var maxCount int
+	for cc, count := range counts {
+		if !cc.IsUnknown() && count > maxCount {
+			maxCount = count
+			top = cc
+		}
+	}
+	return counts, top
 }
 
 var (

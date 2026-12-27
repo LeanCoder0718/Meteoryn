@@ -3,14 +3,16 @@
 Stack HTTP concurrente para Go, construido sobre `net/http` puro. Diseñado para ejecutar **miles de requests concurrentes** a través de **proxies residenciales con sticky sessions**, con reintentos inteligentes, aislamiento total de sesiones (cookies, fingerprint, IP) y observabilidad completa.
 
 ```
-main.go (ejemplo: flujo VIX)
-   └── workers.Pool            ← concurrencia global + auto-throttle
-        └── LifecycleManager   ← pool de sesiones con salud/rotación
-             └── Session       ← transporte + jar + proxy + builder + retry
-                  ├── Parametros/  ← Config, layouts, errores, adaptive tuning
-                  ├── Retry/       ← motor de clasificación y backoff
-                  ├── Geo/         ← geo-routing de proxies, ULP, scheduler
-                  └── Types/       ← builder multipart/form-data
+examples/geo_combo (ejemplo: combo → proxy geo → HTTP)
+   └── Progress              ← pipeline masivo: lectura + workers + reintentos
+   │     └── workers.Pool    ← concurrencia global + auto-throttle
+   │          └── LifecycleManager ← pool de sesiones con salud/rotación
+   │               └── Session       ← transporte + jar + proxy + builder + retry
+   │                    ├── Parametros/  ← Config, layouts, errores, tuning
+   │                    ├── Retry/       ← motor de clasificación y backoff
+   │                    ├── Geo/         ← geo-routing, ULP, detector de país
+   │                    └── Types/       ← builder multipart/form-data
+   └── Files               ← utilidades de archivos (zero-RAM, país, dedup)
 ```
 
 ---
@@ -18,7 +20,7 @@ main.go (ejemplo: flujo VIX)
 ## Requisitos
 
 - **Go 1.26+**
-- Dependencias (en `go.mod`): `github.com/fatih/color`, `github.com/google/uuid`, `golang.org/x/net`
+- Dependencias (en `go.mod`): `github.com/fatih/color`, `github.com/google/uuid`, `github.com/RabbitCoder2023/RABCOUNT`, `golang.org/x/net`, `golang.org/x/time`
 
 ```bash
 go mod download
@@ -101,6 +103,10 @@ s, err := httpclient.NewSession(cfg,
 	// DNS/TCP/TLS antes del primer request real.
 	httpclient.WithWarmupURL("https://example.com/"),
 
+	// Geo-routing por línea: reescribe el -country-XX del proxy según
+	// el país en el ctx (ver Nivel 8). true/false explícito del usuario.
+	httpclient.WithGeoRouting(true),
+
 	// Debug: log detallado visual o JSON-lines por intento
 	httpclient.WithDebug(true),
 	httpclient.WithDebugJSON(true),
@@ -128,7 +134,7 @@ type Spec struct {
 ```go
 s.Do(ctx, spec)                 // request con reintentos automáticos
 s.DoBatch(ctx, []Spec{...})     // N specs en la misma sesión (ver Pool)
-s.Stats()                       // SessionStats{Requests, Errors, Retries, BytesIn/Out...}
+s.Stats()                       // SessionStats{Requests, Errors, Retries, BytesIn/Out, GeoSwitches...}
 s.Jar()                         // *Jar — cookies (SetCookies/Cookies/Clear/Len)
 s.Client()                      // *http.Client subyacente (avanzado)
 s.CurrentProxy()                // *Entry — proxy base actual
@@ -399,13 +405,13 @@ Ventana deslizante por host; memoria acotada (purga de hosts idle >10min al supe
 
 ### MetricsJSON
 
-`pool.MetricsJSON()` devuelve en JSON: contadores del pool + `InFlightLimit` + percentiles de latencia por host — listo para un endpoint `/metrics` o archivo periódico (`METEORYN_METRICS_JSON=/path` en main.go).
+`pool.MetricsJSON()` devuelve en JSON: contadores del pool + `InFlightLimit` + percentiles de latencia por host — listo para un endpoint `/metrics` o archivo periódico.
 
 ---
 
 ## Nivel 8 — Geo: geo-routing de proxies (`Geo/`)
 
-Paquete para clasificar cuentas/registros por país y asignarles el proxy regional correcto. **No lo usa `main.go`** — es una librería aparte.
+Paquete para clasificar cuentas/registros por país y asignarles el proxy regional correcto. **Usado por `HTTPClient`** (geo-routing por línea con `Session.WithGeoRouting`) y por **`Progress`** (país por línea en el ctx). También es una librería standalone para geo-routing de combos.
 
 ### GeoRouter — orquestador principal
 
@@ -513,6 +519,42 @@ geo.GeoShortStickyToken(id, len)           // alias corto
 
 `HTTPClient.Proxy.go` delega en estos helpers — una sola fuente de verdad.
 
+### Context helpers + sampling (usados por HTTPClient y Progress)
+
+```go
+ctx := geo.WithCountry(ctx, "FR")        // inyecta país en el ctx
+geo.CountryFromContext(ctx)              // → "FR" ("" si no hay)
+
+d := geo.NewCountryDetector(50000)
+counts, top := d.SampleCountries(reader, 20000) // streaming, sin cargar RAM
+geo.SetCountryInUsername("user-country-US", "FR") // → ("user-country-FR", true)
+```
+
+`SetCountryInUsername` reescribe **solo tags conocidos** (`-country-`, `__cr.`, `-cc-`, `-zone-custom-region-`, …) preservando marcador, casing y `-session-`/sufijos. No tiene falsos positivos con `-session-` ni agrega tags nuevos.
+
+### Geo-routing por línea en HTTPClient
+
+`Session.WithGeoRouting(enabled, providerCfg...)` hace que la sesión lea el país del ctx antes de **cada intento** y reescriba el tag de país del proxy:
+
+```go
+s, _ := httpclient.NewSession(cfg,
+	httpclient.WithProxyRaw("gw.67proxies.com:67:user_d690584460-country-US:dcad...:pass"),
+	httpclient.WithGeoRouting(true), // el usuario decide true/false
+)
+
+// línea "user@hotmail.fr:pass" → el proxy sale como -country-FR
+res, err := s.Do(geo.WithCountry(ctx, "FR"), spec)
+
+// o automático con Progress:
+//   progress.WithCountryContext() + session.Do(ctx, spec)
+```
+
+- `WithGeoRouting(false)` u omitido = desactivado para esa sesión.
+- `geo.ActiveApplyGeo = false` = kill-switch global (equivale a "proxies directos" de GeoRoute/Universal).
+- Solo reconstruye el transporte cuando el país cambia; sobrevive a `RotateProxy`.
+- `SessionStats.GeoSwitches` cuenta los cambios de país aplicados.
+- Con `providerCfg` (p.ej. `geo.BrightDataProviderConfig()`) también agrega el tag si el username no tiene ninguno.
+
 ---
 
 ## Nivel 9 — Multipart (`Types/`)
@@ -540,38 +582,162 @@ body, ct, _ := types.BuildMultipartFromMap(map[string]string{"a": "1"})
 
 ---
 
-## Nivel 10 — `main.go`: ejemplo VIX completo
+## Nivel 10 — Progress: pipeline de procesamiento masivo (`Progress/`)
 
-Flujo anónimo → login sobre el stack, configurable 100% por variables de entorno:
+Paquete para procesar **millones de líneas de un archivo** (combos, ULP, proxies) con workers persistentes, backpressure por presupuesto de RAM, reintentos en caliente y geo-context automático. Es la capa que conecta Geo + HTTPClient: cada línea detecta su país y lo entrega en el `context.Context`.
+
+### Uso mínimo
+
+```go
+import "RABBIT/Progress"
+
+stats, err := progress.ProcessCtx(ctx, "combos.txt",
+	func(ctx context.Context, line *progress.Line) ([]byte, error) {
+		// line.Content = la línea cruda; ctx porta el país detectado
+		cc := geo.CountryFromContext(ctx) // "FR", "ES", "XX"...
+		return []byte("ok"), nil
+	},
+	progress.WithWorkers(500),
+	progress.WithCountryContext(), // país de cada línea → ctx (para WithGeoRouting)
+)
+```
+
+`Process` es la variante sin ctx (envuelve `ProcessFunc` → `ProcessFuncCtx`). `source` acepta `string` (path), `[]string`, `[]Line`, `io.Reader` o cualquier `LineSource`.
+
+### Opciones (`ProcessOption`)
+
+| Opción | Default | Qué hace |
+|---|---|---|
+| `WithWorkers(n)` | auto por workload | N workers exactos (sin recortes ocultos) |
+| `WithWorkload(w)` | `WorkloadIO` | perfil CPU (`NumCPU`) o IO (`NumCPU*8`) si workers ≤ 0 |
+| `WithChunkSize(n)` / `WithMaxChunkSize(n)` | 1000 | líneas por chunk despachado a workers |
+| `WithMaxLineBytes(n)` | 1 MB | límite por línea → `ErrLineTooLong` en líneas gigantes |
+| `WithMemoryLimitMB(mb)` | 512 | presupuesto de RAM en bytes para colas vivas (backpressure real) |
+| `WithFineCheckpoint(b)` | false | checkpoint por línea (más preciso, más contención) |
+| `WithMaxRetries(n)` | 1 | rondas de reintento multi-pass (red de seguridad) |
+| `WithInlineRetries(n)` | 0 | **reintentos en caliente** por línea con backoff exponencial |
+| `WithInlineRetryBackoff(base, max)` | 100ms / 5s | base del primer reintento (×2 por intento) y techo |
+| `WithRetryClassifier(fn)` | todos retryables | decide qué errores ameritan reintento en caliente/rondas |
+| `WithRateLimit(rps, burst)` | off | token bucket global del pipeline |
+| `WithAutoTune(b)` | false | escala workers hacia arriba si hay holgura (nunca reduce) |
+| `WithKeyboard(b)` | false | atajos P/C/G/S/+/- en consola (Windows) |
+| `WithMetricsCounter(c)` | — | contador externo tipo RABCOUNT |
+| `WithResultHandler(h)` | — | callback por cada `ChunkResult` emitido |
+| `WithLineResultHandler(h)` | — | callback por cada `LineResult` individual |
+| `WithOnRoundTransition(fn)` | — | aviso al cambiar de ronda de reintento |
+| `WithProgressUpdate(fn)` | — | estadísticas en vivo (stats, LPS, workers) |
+| `WithRampUpDelay(d)` | 5ms si >200 workers | arranque suave por lotes de 50 |
+| `WithGeoSorting(b, mode)` | false | agrupa/ordena líneas en memoria por país (solo slices, no archivos) |
+| `WithCountryContext()` | false | inyecta `geo.WithCountry` en el ctx de cada línea |
+
+### Reintentos en caliente (la mejora clave)
+
+Cuando una línea falla con error reintentable, **el mismo worker la reintenta ahí mismo** con backoff exponencial — no espera a que termine la ronda ni a que arranque la siguiente:
+
+```go
+progress.WithInlineRetries(3),                                    // 3 reintentos extra
+progress.WithInlineRetryBackoff(150*time.Millisecond, 8*time.Second),
+progress.WithRetryClassifier(func(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
+}),
+```
+
+- Backoff: `base × 2^intento`, techo `max`. Cada línea se reintenta de forma totalmente independiente.
+- Si agota los intentos en caliente → cae a la siguiente ronda multi-pass (`WithMaxRetries`) como red de seguridad.
+- `GoroutineMetrics.InlineRetries` cuenta los reintentos en caliente realizados.
+- El rate limiter se re-aplica en cada reintento (no te saltas el RPS).
+
+### Memoria: presupuesto real, no topes ciegos
+
+`WithMemoryLimitMB` (default 512MB) dimensiona `lineQueue`/`chunkQueue` por **peso real en bytes** (muestreo del tamaño medio de línea), no por número de líneas. El reader hace backpressure bloqueante (`budget.Acquire`) cuando las colas están llenas — nunca se dispara el heap por un archivo grande.
+
+### Sinks de resultado
+
+```go
+// Acumula resultados en memoria:
+sink := progress.NewWriterSink(func(res *progress.ChunkResult) error { ... })
+sink.SetMemoryBudget(budget) // libera presupuesto al consumir
+
+// Escribe a archivo con flush cada N MB:
+fsink := progress.NewFileSink("resultados.txt")
+```
+
+### WorkerPool manual (sin archivo)
+
+```go
+pool := progress.NewWorkerPoolCtx(progress.WorkerOptions{
+	NumWorkers: 200,
+	InlineRetryAttempts: 3,          // mismos reintentos en caliente
+	InjectCountryContext: true,     // país de cada línea → ctx
+}, func(ctx context.Context, line *progress.Line) ([]byte, error) {
+	return session.Do(ctx, spec)    // geo-routing automático vía ctx
+})
+defer pool.Close()
+```
+
+### Line — la unidad de trabajo
+
+```go
+type Line struct {
+	ID      uint64      // secuencial 1-indexed
+	Content []byte      // payload crudo (sin \n)
+	Country string      // país detectado, cacheado ("ES", "PE", "XX")
+	State   interface{} // estado para reanudar etapas en reintentos
+}
+
+line.GetCountry()   // detecta una sola vez y cachea
+line.Context(ctx)   // ctx + geo.WithCountry (detecta si Country vacío)
+line.String()       // Content como string
+```
+
+---
+
+## Nivel 11 — `examples/geo_combo`: stack completo en un archivo
+
+`examples/geo_combo/main.go` combina **todo**: lee un combo, detecta el país por línea, cambia el `-country-XX` del proxy por línea y ejecuta el request con reintentos en caliente.
 
 | Variable | Default | Descripción |
 |---|---|---|
-| `METEORYN_WORKERS` | 1 | jobs concurrentes (deriva toda la config) |
+| `METEORYN_COMBO` | — | archivo de combos (**requerido**) |
 | `METEORYN_PROXY` | — | `host:port:user:pass` o URL (vacío = directo) |
-| `METEORYN_EMAIL` | — | email del login |
-| `METEORYN_PASS` | — | password del login |
-| `METEORYN_DEBUG` | `true` | log visual detallado |
-| `METEORYN_DEBUG_JSON` | `false` | log JSON-lines por intento |
-| `METEORYN_MEMLIMIT_MB` | 0 | `debug.SetMemoryLimit` en MB |
-| `METEORYN_METRICS_JSON` | — | ruta para volcar `MetricsJSON()` al final |
+| `METEORYN_GEO` | `false` | interruptor maestro: `Geo.ActiveApplyGeo` + `WithGeoRouting` |
+| `METEORYN_WORKERS` | 100 | workers concurrentes |
+| `METEORYN_TARGET` | `https://api.ipify.org?format=json` | URL destino |
+| `METEORYN_OUT` | — | TSV de salida: `combo ⇥ ip-salida ⇥ body` |
 
 ```powershell
-$env:METEORYN_WORKERS="50"
-$env:METEORYN_PROXY="network.67proxies.com:67:user_xxx-country-US:pass"
-$env:METEORYN_EMAIL="tu@email.com"
-$env:METEORYN_PASS="tu_password"
-$env:METEORYN_DEBUG="false"
-go run main.go
+$env:METEORYN_COMBO="combos.txt"
+$env:METEORYN_PROXY="network.67proxies.com:67:user_d690584460-country-US:dcad...:pass"
+$env:METEORYN_GEO="true"
+$env:METEORYN_WORKERS="200"
+go run ./examples/geo_combo
 ```
 
-Detalles del flujo:
+Flujo por línea: `FileReader → worker → line.Context(ctx) [país] → pool.Run → Session.Do → applyGeoCountry [rewrite proxy] → HTTP → inline retry si falla`.
 
-- Cada `Job` ejecuta **dos** `s.Do()` en la MISMA sesión (create-anon-user → login): comparten cookies, keep-alive y la misma IP sticky.
-- `PreferSameIP: true` en el login: un fallo de transporte reconecta con la misma IP (la sesión anónima ya está anclada a ella).
-- `cfg.Retry.RetryStatusCodes = [450]` y `BodyMatch` para geo-block de VIX → reintentos con proxy rotado.
-- `WithRetryBudget(ctx, NewRetryBudget(6))` por job: tope de reintentos compartido entre ambas requests.
-- `WithIdentityPool(NewIdentityPool())`: cada sesión nace con Chrome 150–157 (SO e idioma aleatorios) o Firefox.
-- `WithWarmupURL("https://vix.com/")`: calienta la conexión antes del primer request.
+---
+
+## Nivel 12 — Files: utilidades de archivos (`Files/`)
+
+Paquete mínimo y puro (sin UI ni dependencias externas) para analizar archivos de combos. Toda la lógica geográfica delega en `HTTPClient/Geo`.
+
+```go
+import "RABBIT/Files"
+
+// Zero-RAM real: cuenta líneas en streaming (1MB buffer)
+n, err := files.FastCountLines("combos.txt")
+
+// Telemetría: total + distribución de países por muestreo (sin cargar RAM)
+stats, err := files.AnalyzeComboFile("combos.txt", 20000)
+// stats.TotalLines / stats.CountryCounts / stats.TopCountry / stats.Duration
+files.RenderCountryBreakdown(stats.CountryCounts, int(stats.TotalLines))
+
+// Carga completa: dedup paralelo (1024 shards FNV) + país por línea
+stats, lines, err := files.LoadUniqueCombos("combos.txt")
+// stats.UniqueLines / stats.DuplicateLines; lines = combos únicos
+```
+
+`FastCountLines` y `AnalyzeComboFile` son zero-RAM de verdad; `LoadUniqueCombos` sí retiene el archivo en RAM (~tamaño + overhead de mapas) — úsala solo cuando necesites las líneas materializadas.
 
 ---
 
@@ -597,9 +763,11 @@ Detalles del flujo:
 | `HTTPClient/Cookies.go` | `RootDomain`/`RootDomainFromURL`, structs JA4 |
 | `HTTPClient/Retry/Retry.go` | engine de clasificación, backoff, acciones |
 | `HTTPClient/Parametros/` | `Config` completa, `LayoutSet` Chrome/Firefox, errores, `TuneForWorkers` |
-| `HTTPClient/Geo/` | router, detector de país, parser ULP, providers, proxy manager, scheduler, métricas |
+| `HTTPClient/Geo/` | router, detector de país, parser ULP, providers, proxy manager, scheduler, `SetCountryInUsername`, `SampleCountries`, context helpers |
 | `HTTPClient/Types/Multipart.go` | builder multipart/form-data WebKit |
-| `main.go` | ejemplo de producción: flujo VIX anon→login |
+| `Progress/` | pipeline masivo: `Process`/`ProcessCtx`, `WorkerPool`, memory budget, retry pool, tracker lock-free, sinks, adaptive scheduler |
+| `Files/CBPR.go` | `FastCountLines`, `AnalyzeComboFile`, `LoadUniqueCombos` (dedup+país), `RenderCountryBreakdown` |
+| `examples/geo_combo/main.go` | ejemplo stack completo: combo → país por línea → geo-proxy → HTTP |
 | `push.bat` | commit random + push a GitHub |
 
 ---
@@ -640,4 +808,5 @@ errors.Is(err, geo.ErrProxyTimeout)               // proxy manager timeout
 - **Orden de headers no garantizado** en el wire (limitación de stdlib); el `LayoutSet` garantiza el *conjunto* correcto, no el orden exacto.
 - **Sin HTTP/2 por defecto** (`EnableHTTP2=false`) — activar cambia el fingerprint; con HTTP/1.1 el comportamiento es el de los perfiles de referencia.
 - **Brotli no soportado** en `Response.DecompressIfNeeded` (solo stdlib); el transporte sí negocia gzip/deflate.
-- **Geo/** y **Types/** son librerías independientes — `main.go` solo usa HTTPClient core.
+- **Geo-routing por línea requiere tag en el username** — sin `-country-XX`/`__cr.`/etc. la sesión no puede reescribirlo (a menos que pases un `ProxyProviderConfig` a `WithGeoRouting` para agregarlo).
+- **Files/** es deliberadamente mínimo (sin UI); **Geo/** y **Types/** son librerías independientes dentro del módulo `RABBIT`.

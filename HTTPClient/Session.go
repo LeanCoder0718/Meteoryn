@@ -72,6 +72,8 @@ type sessionParams struct {
 	debugSet      bool
 	debugJSON     bool
 	debugJSONSet  bool
+	geoEnabled    bool
+	geoProvider   Geo.ProxyProviderConfig
 }
 
 // WithProxyEntry fija un proxy estático.
@@ -185,6 +187,35 @@ func WithWarmupURL(raw string) SessionOption {
 	}
 }
 
+// WithGeoRouting controla el geo-routing por línea. enabled=false (default)
+// deja la sesión intacta; enabled=true hace que antes de cada intento la
+// sesión lea el país del context.Context (Geo.WithCountry, o
+// progress.Line.Context() con Progress.WithCountryContext) y reescriba el
+// tag de país del username del proxy (-country-US → -country-FR, __cr.us →
+// __cr.fr, etc.) reconstruyendo el transporte solo cuando cambia.
+//
+// Interruptor maestro adicional: Geo.ActiveApplyGeo (default true). Si el
+// usuario lo pone en false — igual que la "Opción 4: proxies directos" de
+// GeoRoute — TODO el geo-routing queda desactivado globalmente aunque la
+// sesión lo haya pedido.
+//
+// Sin providerCfg: solo reescribe tags regionales ya existentes en el
+// username (Geo.SetCountryInUsername). Con un Geo.ProxyProviderConfig
+// además puede AGREGAR el tag cuando el username no tiene ninguno
+// (p.ej. Geo.BrightDataProviderConfig()).
+//
+// Líneas sin país detectable (XX/vacío) o usernames sin tag dejan el
+// proxy intacto. Cada sesión mantiene su propio país — dos workers con
+// líneas de países distintos usan proxies distintos de forma independiente.
+func WithGeoRouting(enabled bool, providerCfg ...Geo.ProxyProviderConfig) SessionOption {
+	return func(p *sessionParams) {
+		p.geoEnabled = enabled
+		if len(providerCfg) > 0 {
+			p.geoProvider = providerCfg[0]
+		}
+	}
+}
+
 // WithDebugJSON activa el log de peticiones en formato JSON-lines
 // (una línea JSON por intento) en vez del render visual. Ideal para
 // recolectar métricas con herramientas externas.
@@ -214,6 +245,8 @@ type Session struct {
 	cb            *HostCircuitBreaker
 	latency       *LatencyTracker
 	warmupURL     string
+	geoEnabled    bool
+	geoProvider   Geo.ProxyProviderConfig
 
 	// Identidad resoluble en rebuilds: identityFn genera un nuevo par
 	// (identidad+layouts) en cada llamada; si es nil se reutilizan la
@@ -233,22 +266,24 @@ type Session struct {
 	debug      atomic.Bool
 	debugJSON  atomic.Bool
 
-	requests  atomic.Uint64
-	errors    atomic.Uint64
-	bytesIn   atomic.Uint64
-	bytesOut  atomic.Uint64
-	retries   atomic.Uint64
-	successes atomic.Uint64
+	requests     atomic.Uint64
+	errors       atomic.Uint64
+	bytesIn      atomic.Uint64
+	bytesOut     atomic.Uint64
+	retries      atomic.Uint64
+	successes    atomic.Uint64
+	geoSwitches  atomic.Uint64
 }
 
 // SessionStats es una copia de las métricas de la sesión.
 type SessionStats struct {
-	Requests  uint64
-	Errors    uint64
-	Successes uint64
-	Retries   uint64
-	BytesIn   uint64
-	BytesOut  uint64
+	Requests     uint64
+	Errors       uint64
+	Successes    uint64
+	Retries      uint64
+	BytesIn      uint64
+	BytesOut     uint64
+	GeoSwitches  uint64
 }
 
 // NewSession crea una sesión lista para usar. Devuelve error si la
@@ -276,6 +311,8 @@ func NewSession(cfg *parametros.Config, opts ...SessionOption) (*Session, error)
 		cb:            params.cb,
 		latency:       params.latency,
 		warmupURL:     params.warmupURL,
+		geoEnabled:    params.geoEnabled,
+		geoProvider:   params.geoProvider,
 	}
 	s.debug.Store(cfg.Debug)
 	if params.debugSet {
@@ -696,6 +733,16 @@ func (s *Session) Do(ctx context.Context, spec Spec) (*Result, error) {
 func (s *Session) doOnce(ctx context.Context, spec *Spec, attempt int) (*Result, retry.Signal, error) {
 	s.requests.Add(1)
 
+	// Geo-routing: reescribir el país del proxy según el país de la
+	// línea en ctx antes de cada intento (self-healing tras rotaciones).
+	if err := s.applyGeoCountry(ctx); err != nil {
+		return nil, retry.Signal{
+			Method:       spec.Method,
+			BodyComplete: true,
+			NetErr:       err,
+		}, err
+	}
+
 	s.mu.Lock()
 	builder := s.builder
 	client := s.client
@@ -866,17 +913,57 @@ func (s *Session) applyAction(ctx context.Context, action retry.Action) error {
 	}
 }
 
+// applyGeoCountry reescribe el tag de país del username del proxy según
+// el país presente en ctx (Geo.WithCountry / progress.Line.Context).
+// Solo reconstruye el transporte cuando el username cambia realmente;
+// se invoca antes de cada intento para sobrevivir a RotateProxy.
+func (s *Session) applyGeoCountry(ctx context.Context) error {
+	if !s.geoEnabled || !Geo.ActiveApplyGeo {
+		return nil
+	}
+	cc := strings.ToUpper(strings.TrimSpace(Geo.CountryFromContext(ctx)))
+	if cc == "" || cc == "ANY" || cc == "ALL" || !Geo.IsValidISOCountry(cc) {
+		return nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.proxy == nil || s.proxy.User == "" {
+		return nil
+	}
+
+	var newUser string
+	var ok bool
+	if s.geoProvider.RegionTemplate != "" {
+		// Con provider config: reescribe tag existente o lo agrega si falta.
+		newUser = Geo.ApplyCountryToUsernameWithConfig(s.proxy.User, cc, s.geoProvider)
+		ok = newUser != "" && newUser != s.proxy.User
+	} else {
+		// Sin provider config: solo reescribe tags regionales conocidos.
+		newUser, ok = Geo.SetCountryInUsername(s.proxy.User, cc)
+	}
+	if !ok || newUser == s.proxy.User {
+		return nil
+	}
+
+	s.proxy.User = newUser
+	s.geoSwitches.Add(1)
+	return s.buildClient()
+}
+
 // Stats devuelve una copia de las métricas acumuladas.
 // BytesIn/BytesOut son estimaciones wire e incluyen TODOS los
 // intentos de retry; útiles para deltas por job en workers.Pool.
 func (s *Session) Stats() SessionStats {
 	return SessionStats{
-		Requests:  s.requests.Load(),
-		Errors:    s.errors.Load(),
-		Successes: s.successes.Load(),
-		Retries:   s.retries.Load(),
-		BytesIn:   s.bytesIn.Load(),
-		BytesOut:  s.bytesOut.Load(),
+		Requests:    s.requests.Load(),
+		Errors:      s.errors.Load(),
+		Successes:   s.successes.Load(),
+		Retries:     s.retries.Load(),
+		BytesIn:     s.bytesIn.Load(),
+		BytesOut:    s.bytesOut.Load(),
+		GeoSwitches: s.geoSwitches.Load(),
 	}
 }
 

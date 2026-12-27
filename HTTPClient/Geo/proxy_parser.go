@@ -130,6 +130,68 @@ func IsValidISOCountry(code string) bool {
 	return ok
 }
 
+// countryMarkers son los prefijos regionales conocidos, ordenados de
+// más específico a más genérico. Es la ÚNICA lista del paquete geo.
+var countryMarkers = []string{
+	"-zone-custom-region-",
+	"_zone-custom-region-",
+	"-country-",
+	"_country-",
+	"_country_",
+	":country:",
+	"-region-",
+	"_region-",
+	"_region_",
+	":region:",
+	"-cc-",
+	"_cc-",
+	"__cr.",
+	".cr.",
+	"-cr-",
+	"_cr_",
+	"-loc-",
+	"_loc-",
+	"-geo-",
+	"_geo-",
+	"-c-",
+	"_c-",
+	"-zone-custom-",
+	"_zone-custom_",
+	"-zone-",
+	"_zone_",
+}
+
+// extractKnownCountryTag busca únicamente los marcadores regionales
+// conocidos (sin el fallback genérico por delimitador). Devuelve el tag
+// detectado, el prefijo (que incluye el marcador), el sufijo y si el tag
+// estaba en mayúsculas.
+func extractKnownCountryTag(user string) (tag, prefixStr, suffixStr string, isUpper, found bool) {
+	if user == "" {
+		return "", "", "", false, false
+	}
+	for _, p := range countryMarkers {
+		idx := strings.Index(user, p)
+		if idx < 0 {
+			continue
+		}
+		pEnd := idx + len(p)
+		rest := user[pEnd:]
+		endIdx := len(rest)
+		for i, r := range rest {
+			if r == '_' || r == '-' || r == ':' || r == ';' || r == '@' {
+				endIdx = i
+				break
+			}
+		}
+		rawTag := rest[:endIdx]
+		if len(rawTag) < 2 {
+			continue
+		}
+		return rawTag, user[:pEnd], rest[endIdx:], rawTag == strings.ToUpper(rawTag), true
+	}
+	return "", "", "", false, false
+}
+
 // ExtractCountryFromUsername extrae de forma universal cualquier tag de país en el username.
 // Detecta prefijos conocidos (-zone-custom-region-, -country-, -cc-, __cr., etc.) y
 // delimitadores generales (-, _, ., :, =, /) seguidos de código ISO-2.
@@ -138,53 +200,9 @@ func ExtractCountryFromUsername(user string) (detectedRegion string, prefixStr s
 		return "", "", "", false, false
 	}
 
-	knownPrefixes := []string{
-		"-zone-custom-region-",
-		"_zone-custom-region-",
-		"-country-",
-		"_country-",
-		"_country_",
-		":country:",
-		"-region-",
-		"_region-",
-		"_region_",
-		":region:",
-		"-cc-",
-		"_cc-",
-		"__cr.",
-		".cr.",
-		"-cr-",
-		"_cr_",
-		"-loc-",
-		"_loc-",
-		"-geo-",
-		"_geo-",
-		"-c-",
-		"_c-",
-		"-zone-custom-",
-		"_zone-custom_",
-		"-zone-",
-		"_zone_",
-	}
-
 	// 1. Probar primero prefijos conocidos estructurados
-	for _, p := range knownPrefixes {
-		if idx := strings.Index(user, p); idx >= 0 {
-			pEnd := idx + len(p)
-			tag := user[pEnd:]
-			endIdx := len(tag)
-			for i, r := range tag {
-				if r == '_' || r == '-' || r == ':' || r == ';' || r == '@' {
-					endIdx = i
-					break
-				}
-			}
-			rawTag := tag[:endIdx]
-			if len(rawTag) >= 2 {
-				isUp := (rawTag == strings.ToUpper(rawTag))
-				return rawTag, user[:pEnd], tag[endIdx:], isUp, true
-			}
-		}
+	if tag, prefix, suffix, up, ok := extractKnownCountryTag(user); ok {
+		return tag, prefix, suffix, up, true
 	}
 
 	// 2. Detección general por delimitador (-, _, ., :, =, /) seguido de ISO de 2 letras
@@ -205,6 +223,41 @@ func ExtractCountryFromUsername(user string) (detectedRegion string, prefixStr s
 	}
 
 	return "", "", "", false, false
+}
+
+// SetCountryInUsername reescribe el código de país de un username de proxy
+// cuando contiene un tag regional CONOCIDO (-country-, __cr., -cc-, etc.).
+// Preserva el marcador exacto, el casing original del tag y todo el resto
+// del username (incluido cualquier -session-<id> posterior).
+//
+// A diferencia de ApplyCountryToUsername, NO usa el fallback genérico por
+// delimitadores (evita falsos positivos como "-session-" -> "se") ni agrega
+// tags nuevos: si el username no tiene un tag conocido, queda intacto.
+//
+// Devuelve (newUser, true) si el tag existía y se reescribió (o ya coincidía);
+// (user, false) si no había tag conocido o el país es inválido.
+func SetCountryInUsername(user, countryCode string) (string, bool) {
+	if user == "" {
+		return user, false
+	}
+	cc := strings.ToUpper(strings.TrimSpace(countryCode))
+	if cc == "" || cc == "ANY" || cc == "ALL" || !IsValidISOCountry(cc) {
+		return user, false
+	}
+
+	tag, prefixStr, suffixStr, isUpper, found := extractKnownCountryTag(user)
+	if !found || tag == "" {
+		return user, false
+	}
+	if strings.EqualFold(tag, cc) {
+		return user, true
+	}
+
+	target := cc
+	if !isUpper {
+		target = strings.ToLower(cc)
+	}
+	return prefixStr + target + suffixStr, true
 }
 
 // CleanCountryFromUsername remueve cualquier tag regional existente del username,
