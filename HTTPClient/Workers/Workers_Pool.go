@@ -624,6 +624,7 @@ type HTTPDetailedMetrics struct {
 	TotalBytesReceivedMB float64
 	ThroughputSentMBps   float64
 	ThroughputRecvMBps   float64
+	Sticky               httpclient.StickyPoolStats
 }
 
 // GetDetailedMetrics captura todas las mÃ©tricas en tiempo real.
@@ -683,8 +684,10 @@ func (p *Pool) GetDetailedMetrics() HTTPDetailedMetrics {
 	recvMB := float64(recvNow) / (1024 * 1024)
 
 	var created, reused, retired uint64
+	var sticky httpclient.StickyPoolStats
 	if p.lifecycle != nil {
 		created, reused, retired, _ = p.lifecycle.Stats()
+		sticky = p.lifecycle.StickyStats()
 	}
 
 	return HTTPDetailedMetrics{
@@ -708,6 +711,7 @@ func (p *Pool) GetDetailedMetrics() HTTPDetailedMetrics {
 		TotalBytesReceivedMB: recvMB,
 		ThroughputSentMBps:   sentMBps,
 		ThroughputRecvMBps:   recvMBps,
+		Sticky:               sticky,
 	}
 }
 

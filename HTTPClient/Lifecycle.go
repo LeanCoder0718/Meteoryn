@@ -80,6 +80,23 @@ type LifecycleManager struct {
 	reusedCount  atomic.Uint64
 	retiredCount atomic.Uint64
 	preWarmCount atomic.Uint64
+	getsCount    atomic.Uint64
+	resetsCount  atomic.Uint64
+	freshCount   atomic.Uint64
+	useBuckets   [8]atomic.Uint64
+	lastUseCount atomic.Uint64
+}
+
+// StickyPoolStats resume el uso real del pool de sesiones sticky
+// (Gets totales, Resets de sesión, MaxUse y distribución por uso).
+type StickyPoolStats struct {
+	Gets         uint64
+	Resets       uint64
+	MaxUse       uint64
+	Fresh        uint64
+	Buckets      [8]uint64
+	LastUse      uint64
+	BucketLabels [8]string
 }
 
 // NewLifecycleManager construye el gestor. poolSize acota el canal de
@@ -124,16 +141,70 @@ func (m *LifecycleManager) Acquire(ctx context.Context) (*SessionHandle, error) 
 		select {
 		case h := <-m.pool:
 			if h.IsHealthy(m.cfg.Lifecycle) {
-				m.reusedCount.Add(1)
+				uses := h.RequestCount.Load()
+				if uses > 0 {
+					m.reusedCount.Add(1)
+				}
+				m.recordAcquire(uses)
 				return h, nil
 			}
 			// SesiÃ³n insana: retirarla y reintentar la adquisiciÃ³n
 			// (otra del pool o una nueva).
 			m.retire(h)
 		default:
-			return m.createHandle()
+			h, err := m.createHandle()
+			if err != nil {
+				return nil, err
+			}
+			m.recordAcquire(0)
+			return h, nil
 		}
 	}
+}
+
+func (m *LifecycleManager) recordAcquire(uses uint64) {
+	m.getsCount.Add(1)
+	maxUse := m.cfg.Lifecycle.MaxRequestsPerSession
+	if uses == 0 {
+		m.freshCount.Add(1)
+		return
+	}
+	if maxUse > 0 && uses >= maxUse-1 {
+		m.lastUseCount.Add(1)
+		return
+	}
+	idx := stickyBucketIndex(uses, maxUse)
+	m.useBuckets[idx].Add(1)
+}
+
+func stickyBucketIndex(uses, maxUse uint64) int {
+	if maxUse > 0 && maxUse <= 10 {
+		idx := int(uses) - 1
+		if idx < 0 {
+			idx = 0
+		}
+		if idx > 7 {
+			idx = 7
+		}
+		return idx
+	}
+	switch {
+	case uses <= 5:
+		return int(uses) - 1
+	case uses <= 25:
+		return 5
+	case uses <= 99:
+		return 6
+	default:
+		return 7
+	}
+}
+
+func stickyBucketLabels(maxUse uint64) [8]string {
+	if maxUse > 0 && maxUse <= 10 {
+		return [8]string{"U1", "U2", "U3", "U4", "U5", "U6", "U7", "U8"}
+	}
+	return [8]string{"U1", "U2", "U3", "U4", "U5", "U6-25", "U26-99", "U100+"}
 }
 
 // createHandle construye una sesiÃ³n nueva.
@@ -187,6 +258,7 @@ func (m *LifecycleManager) Release(h *SessionHandle, execErr error) {
 		_ = h.Session.RestoreBaseProxy()
 		if m.cfg.Lifecycle.RotateIdentityOnReset {
 			_ = h.Session.RebuildIdentity()
+			m.resetsCount.Add(1)
 		}
 	}
 
@@ -222,6 +294,7 @@ func (m *LifecycleManager) retire(h *SessionHandle) {
 		return
 	}
 	m.retiredCount.Add(1)
+	m.resetsCount.Add(1)
 
 	m.drainMu.Lock()
 	if m.closed.Load() {
@@ -310,9 +383,29 @@ func (m *LifecycleManager) FlushSessions() int {
 			}
 			closed++
 		default:
+			if closed > 0 {
+				m.resetsCount.Add(uint64(closed))
+			}
 			return closed
 		}
 	}
+}
+
+// StickyStats devuelve la distribución real de usos de sesiones sticky.
+func (m *LifecycleManager) StickyStats() StickyPoolStats {
+	maxUse := m.cfg.Lifecycle.MaxRequestsPerSession
+	st := StickyPoolStats{
+		Gets:         m.getsCount.Load(),
+		Resets:       m.resetsCount.Load(),
+		MaxUse:       maxUse,
+		Fresh:        m.freshCount.Load(),
+		LastUse:      m.lastUseCount.Load(),
+		BucketLabels: stickyBucketLabels(maxUse),
+	}
+	for i := range m.useBuckets {
+		st.Buckets[i] = m.useBuckets[i].Load()
+	}
+	return st
 }
 
 // Stats devuelve contadores del gestor.

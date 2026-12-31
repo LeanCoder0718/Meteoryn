@@ -368,3 +368,42 @@ func TestSession_GeoCountryRestoreAndConfigureProxyOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestLifecycleManager_StickyStatsHistogram(t *testing.T) {
+	cfg := parametros.Default()
+	if cfg.Lifecycle.MaxRequestsPerSession != 200 {
+		t.Fatalf("expected Default MaxRequestsPerSession=200, got %d", cfg.Lifecycle.MaxRequestsPerSession)
+	}
+
+	// Test exact LastUse / Resets transitions with small MaxUse on custom config
+	testCfg := cfg.Clone()
+	testCfg.Lifecycle.MaxRequestsPerSession = 4
+	testCfg.Lifecycle.EnablePreWarm = false
+
+	mgr, err := NewLifecycleManager(testCfg, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+
+	// Acquire + Release 5 times cleanly: Fresh(0), U1(1), U2(2), LastUse(3) -> retire -> Fresh(0)
+	for i := 0; i < 5; i++ {
+		h, err := mgr.Acquire(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		mgr.Release(h, nil)
+	}
+
+	st := mgr.StickyStats()
+	if st.Gets != 5 || st.Fresh != 2 || st.Buckets[0] != 1 || st.Buckets[1] != 1 || st.LastUse != 1 || st.Resets != 1 || st.MaxUse != 4 {
+		t.Fatalf("unexpected sticky stats: %+v", st)
+	}
+	var sum uint64 = st.Fresh + st.LastUse
+	for _, b := range st.Buckets {
+		sum += b
+	}
+	if sum != st.Gets {
+		t.Fatalf("histogram sum=%d != Gets=%d", sum, st.Gets)
+	}
+}
