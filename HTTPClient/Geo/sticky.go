@@ -67,8 +67,11 @@ func FormatProxyUserWithSession(user, sessionID string) string {
 		return user
 	}
 
-	// 1. Formato basado en doble guion bajo (__).
-	if strings.Contains(user, "__") {
+	// 1. Formato DataImpulse (__cr. / __sessid. / __sid. o sufijo __).
+	if strings.Contains(user, "__cr.") ||
+		strings.Contains(user, "__sessid.") ||
+		strings.Contains(user, "__sid.") ||
+		strings.HasSuffix(user, "__") {
 		clean := removeStickySession(
 			user,
 			[]string{

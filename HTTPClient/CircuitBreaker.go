@@ -26,8 +26,9 @@ import (
 // vix.com sigue funcionando.
 
 const (
-	// circuitHostLimit acota el mapa de estados por host.
-	circuitHostLimit = 1024
+	circuitShards = 64
+	// circuitHostLimit acota el mapa de estados por shard (~1024 total).
+	circuitHostLimit = 16
 	// circuitHostIdleTTL: un estado sin actividad reciente es
 	// candidato a purga cuando el mapa está saturado.
 	circuitHostIdleTTL = 10 * time.Minute
@@ -39,12 +40,17 @@ type hostCircuitState struct {
 	lastSeen time.Time
 }
 
-// HostCircuitBreaker es thread-safe y pensado para compartirse.
-type HostCircuitBreaker struct {
+type circuitShard struct {
 	mu        sync.Mutex
+	states    map[string]*hostCircuitState
+	lastPrune time.Time
+}
+
+// HostCircuitBreaker es thread-safe, sharded (64 particiones) y pensado para compartirse.
+type HostCircuitBreaker struct {
 	threshold int
 	cooldown  time.Duration
-	states    map[string]*hostCircuitState
+	shards    [circuitShards]circuitShard
 }
 
 // NewHostCircuitBreaker crea un breaker por host.
@@ -53,11 +59,14 @@ func NewHostCircuitBreaker(threshold int, cooldown time.Duration) *HostCircuitBr
 	if cooldown <= 0 {
 		cooldown = 30 * time.Second
 	}
-	return &HostCircuitBreaker{
+	b := &HostCircuitBreaker{
 		threshold: threshold,
 		cooldown:  cooldown,
-		states:    make(map[string]*hostCircuitState),
 	}
+	for i := range b.shards {
+		b.shards[i].states = make(map[string]*hostCircuitState)
+	}
+	return b
 }
 
 // Allow indica si se puede intentar una petición a host ahora.
@@ -67,9 +76,10 @@ func (b *HostCircuitBreaker) Allow(host string) bool {
 		return true
 	}
 	now := time.Now()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	st, ok := b.states[host]
+	sh := &b.shards[hostShardIdx(host)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	st, ok := sh.states[host]
 	if !ok || st.openedAt.IsZero() {
 		return true
 	}
@@ -89,17 +99,18 @@ func (b *HostCircuitBreaker) Record(host string, failed bool) {
 	if b == nil || b.threshold <= 0 {
 		return
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	sh := &b.shards[hostShardIdx(host)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
 	now := time.Now()
-	st := b.states[host]
+	st := sh.states[host]
 	if st == nil {
 		st = &hostCircuitState{}
-		b.states[host] = st
+		sh.states[host] = st
 	}
 	st.lastSeen = now
-	if len(b.states) > circuitHostLimit {
-		b.pruneLocked(now)
+	if len(sh.states) > circuitHostLimit {
+		b.pruneShardLocked(sh, now)
 	}
 	if !failed {
 		st.failures = 0
@@ -112,18 +123,37 @@ func (b *HostCircuitBreaker) Record(host string, failed bool) {
 	}
 }
 
-// pruneLocked elimina estados sin actividad reciente. Solo corre
-// cuando el mapa supera circuitHostLimit. Caller debe tener b.mu.
-func (b *HostCircuitBreaker) pruneLocked(now time.Time) {
+// pruneShardLocked elimina estados sin actividad reciente. Solo corre
+// cuando el shard supera circuitHostLimit. Caller debe tener sh.mu.
+func (b *HostCircuitBreaker) pruneShardLocked(sh *circuitShard, now time.Time) {
+	if !sh.lastPrune.IsZero() && now.Sub(sh.lastPrune) < 30*time.Second {
+		return
+	}
 	cutoff := now.Add(-circuitHostIdleTTL)
-	for h, st := range b.states {
+	for h, st := range sh.states {
 		if st != nil && st.lastSeen.Before(cutoff) {
-			delete(b.states, h)
+			delete(sh.states, h)
 		}
+	}
+	if len(sh.states) > circuitHostLimit {
+		sh.lastPrune = now
+	} else {
+		sh.lastPrune = time.Time{}
 	}
 }
 
-// IsOpen informa si el circuito de host está abierto ahora mismo.
+// IsOpen informa si el circuito de host está abierto ahora mismo sin mutar estado.
 func (b *HostCircuitBreaker) IsOpen(host string) bool {
-	return !b.Allow(host)
+	if b == nil || b.threshold <= 0 {
+		return false
+	}
+	now := time.Now()
+	sh := &b.shards[hostShardIdx(host)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	st, ok := sh.states[host]
+	if !ok || st == nil || st.openedAt.IsZero() {
+		return false
+	}
+	return now.Sub(st.openedAt) < b.cooldown
 }

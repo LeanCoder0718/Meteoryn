@@ -71,9 +71,10 @@ type LifecycleManager struct {
 	pool        chan *SessionHandle
 	drainQueue  chan *SessionHandle
 
-	closed  atomic.Bool
-	wg      sync.WaitGroup
-	drainMu sync.Mutex // serializa envíos a drainQueue vs Close()
+	closed    atomic.Bool
+	wg        sync.WaitGroup
+	prewarmWg sync.WaitGroup
+	drainMu   sync.Mutex // serializa envíos a drainQueue vs Close()
 
 	createdCount atomic.Uint64
 	reusedCount  atomic.Uint64
@@ -179,7 +180,7 @@ func (m *LifecycleManager) Release(h *SessionHandle, execErr error) {
 	// cookies borradas y, si RotateIdentityOnReset, huella nueva
 	// (builder + stickyID + conexión). Así el próximo Acquire
 	// recibe una sesión lista sin estado del combo anterior.
-	if execErr == nil && m.cfg.Lifecycle.AutoResetOnRelease {
+	if execErr == nil && m.cfg.Lifecycle.AutoResetOnRelease && h.Session != nil {
 		if h.Session.Jar() != nil {
 			h.Session.Jar().Clear()
 		}
@@ -246,8 +247,17 @@ func (m *LifecycleManager) retire(h *SessionHandle) {
 	// manager cerró mientras la sesión se creaba, se cierra inline
 	// en vez de quedar varada en el canal (fuga).
 	if m.cfg.Lifecycle.EnablePreWarm {
+		m.drainMu.Lock()
+		if m.closed.Load() {
+			m.drainMu.Unlock()
+			return
+		}
+		m.prewarmWg.Add(1)
+		m.drainMu.Unlock()
+
 		m.preWarmCount.Add(1)
 		go func() {
+			defer m.prewarmWg.Done()
 			nh, err := m.createHandle()
 			if err != nil || nh == nil {
 				return
@@ -291,10 +301,12 @@ func (m *LifecycleManager) FlushSessions() int {
 	for {
 		select {
 		case h := <-m.pool:
-			if h != nil && h.Session != nil {
-				h.Session.Close()
+			if h != nil {
+				if h.Session != nil {
+					h.Session.Close()
+				}
+				h.IsRetired.Store(true)
 			}
-			h.IsRetired.Store(true)
 			closed++
 		default:
 			return closed
@@ -344,6 +356,7 @@ poolDrained:
 			close(m.drainQueue)
 			m.drainMu.Unlock()
 			m.wg.Wait()
+			m.prewarmWg.Wait()
 			return
 		}
 	}

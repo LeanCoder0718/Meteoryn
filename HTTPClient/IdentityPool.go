@@ -31,17 +31,24 @@ import (
 // ClientHello TLS (JA3/JA4), así que la huella TLS sigue siendo la
 // de Go. El pool solo diversifica la capa de headers/UA.
 
-// identityEntry es una identidad + su set de layouts coherentes.
-type identityEntry struct {
+// IdentityEntry es una identidad + su set de layouts coherentes.
+type IdentityEntry struct {
 	id      Identity
 	layouts parametros.LayoutSet
 }
 
+// NewIdentityEntry construye un IdentityEntry para usarlo en NewIdentityPoolFrom o AddGenerator.
+func NewIdentityEntry(id Identity, layouts parametros.LayoutSet) IdentityEntry {
+	return IdentityEntry{id: id, layouts: layouts}
+}
+
+type identityEntry = IdentityEntry
+
 // IdentityPool es thread-safe y pensado para compartirse.
 type IdentityPool struct {
 	mu      sync.Mutex
-	entries []identityEntry
-	gens    []func() identityEntry
+	entries []IdentityEntry
+	gens    []func() IdentityEntry
 	next    int
 }
 
@@ -58,7 +65,7 @@ func NewIdentityPool() *IdentityPool {
 // NewIdentityPoolFrom crea un pool con entradas estáticas explícitas.
 // Para mezclar generadores usa NewIdentityPool y añade los tuyos con
 // AddGenerator.
-func NewIdentityPoolFrom(entries []identityEntry) *IdentityPool {
+func NewIdentityPoolFrom(entries []IdentityEntry) *IdentityPool {
 	p := &IdentityPool{}
 	for _, e := range entries {
 		if e.id.UserAgent != "" {
@@ -71,7 +78,10 @@ func NewIdentityPoolFrom(entries []identityEntry) *IdentityPool {
 // AddGenerator añade una función que produce identidades nuevas en
 // cada llamada. Cada generador cuenta como una "fuente" más en el
 // sorteo de NextEntry (misma probabilidad que una entrada estática).
-func (p *IdentityPool) AddGenerator(gen func() identityEntry) {
+func (p *IdentityPool) AddGenerator(gen func() IdentityEntry) {
+	if p == nil || gen == nil {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.gens = append(p.gens, gen)
@@ -80,6 +90,9 @@ func (p *IdentityPool) AddGenerator(gen func() identityEntry) {
 // Next devuelve la siguiente identidad del pool.
 // Equivale a DefaultIdentity() si el pool está vacío.
 func (p *IdentityPool) Next() Identity {
+	if p == nil {
+		return DefaultIdentity()
+	}
 	id, _ := p.NextEntry()
 	return id
 }
@@ -88,6 +101,9 @@ func (p *IdentityPool) Next() Identity {
 // Si hay generadores, sortea entre TODAS las fuentes (estáticas +
 // generadores); un generador produce una identidad fresca cada vez.
 func (p *IdentityPool) NextEntry() (Identity, parametros.LayoutSet) {
+	if p == nil {
+		return DefaultIdentity(), parametros.ChromeLayoutSet
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -112,6 +128,9 @@ func (p *IdentityPool) NextEntry() (Identity, parametros.LayoutSet) {
 
 // Len devuelve el número de fuentes del pool (estáticas + generadores).
 func (p *IdentityPool) Len() int {
+	if p == nil {
+		return 0
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.entries) + len(p.gens)

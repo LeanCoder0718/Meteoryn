@@ -68,6 +68,7 @@ func (d *DeadLetterSink) Record(item RecordItem) {
 			evictCount = 1
 		}
 		copy(d.entries, d.entries[evictCount:])
+		clear(d.entries[len(d.entries)-evictCount:])
 		d.entries = d.entries[:len(d.entries)-evictCount]
 		d.evicted += uint64(evictCount)
 	}
@@ -77,7 +78,7 @@ func (d *DeadLetterSink) Record(item RecordItem) {
 	d.mu.Unlock()
 
 	if w != nil {
-		fmt.Fprintf(w, "[DLX] LineID=%d Attempt=%d/%d Reason=%s Err=%v Line=%s\n",
+		_, _ = fmt.Fprintf(w, "[DLX] LineID=%d Attempt=%d/%d Reason=%s Err=%v Line=%s\n",
 			item.Line.ID, item.Attempt, item.MaxAttempts, item.Reason, item.LastError, string(item.Line.Content))
 	}
 	if cb != nil {

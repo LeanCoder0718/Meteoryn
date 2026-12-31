@@ -36,6 +36,7 @@ func newHTTPClient(
 	proxy *Entry,
 	jar *Jar,
 	mode parametros.ConnectionMode,
+	tlsCache tls.ClientSessionCache,
 ) (*http.Client, *http.Transport, error) {
 
 	if cfg == nil {
@@ -65,7 +66,7 @@ func newHTTPClient(
 		DisableKeepAlives:      mode == parametros.ConnFresh || tcfg.DisableKeepAlives,
 		DisableCompression:     tcfg.DisableCompression,
 		ForceAttemptHTTP2:      cfg.HTTP.EnableHTTP2,
-		TLSClientConfig:        tlsConfigFor(cfg),
+		TLSClientConfig:        tlsConfigFor(cfg, tlsCache),
 	}
 
 	// Proxy opcional.
@@ -96,11 +97,12 @@ func newHTTPClient(
 // tlsConfigFor construye la config TLS según cfg.Transport.TLSVersion.
 // TLSAuto/TLS12/TLS13 se mapean a MinVersion/MaxVersion. InsecureSkipVerify
 // solo si está explícitamente activado.
-func tlsConfigFor(cfg *parametros.Config) *tls.Config {
+func tlsConfigFor(cfg *parametros.Config, tlsCache tls.ClientSessionCache) *tls.Config {
 	minV, maxV := tlsVersionBounds(cfg.Transport.TLSVersion)
 	return &tls.Config{
 		MinVersion:         minV,
 		MaxVersion:         maxV,
+		ClientSessionCache: tlsCache,
 		InsecureSkipVerify: cfg.Transport.InsecureSkipVerify, //nolint:gosec // decisión explícita del caller
 	}
 }

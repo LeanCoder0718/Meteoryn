@@ -3,6 +3,7 @@ package progress
 import (
 	"context"
 	"io"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -53,6 +54,7 @@ type Collector struct {
 	totalTimeMs  atomic.Uint64
 
 	// Throughput rate en tiempo real
+	rateMu        sync.Mutex
 	startTime     time.Time
 	lastSample    atomic.Int64 // timestamp unix nano
 	lastLineCount atomic.Uint64
@@ -86,7 +88,7 @@ func (c *Collector) ChunksCreated() uint64 {
 
 // IncrProcessedLines registra líneas procesadas y actualiza los cálculos de tasa.
 func (c *Collector) IncrProcessedLines(count uint64) {
-	total := c.processedLines.Add(count)
+	c.processedLines.Add(count)
 	if c.counter != nil {
 		c.counter.Add(count)
 	}
@@ -94,14 +96,21 @@ func (c *Collector) IncrProcessedLines(count uint64) {
 	// Cálculo ligero de LPS (Lines Per Second)
 	now := time.Now().UnixNano()
 	last := c.lastSample.Load()
-	elapsed := now - last
-	if elapsed >= int64(time.Second) {
-		if c.lastSample.CompareAndSwap(last, now) {
-			prevLines := c.lastLineCount.Swap(total)
-			deltaLines := total - prevLines
-			seconds := float64(elapsed) / float64(time.Second)
-			if seconds > 0 {
-				c.currentLPS.Store(uint64(float64(deltaLines) / seconds))
+	if now-last >= int64(time.Second) && c.rateMu.TryLock() {
+		defer c.rateMu.Unlock()
+		last = c.lastSample.Load()
+		elapsed := now - last
+		if elapsed >= int64(time.Second) {
+			total := c.processedLines.Load()
+			prevLines := c.lastLineCount.Load()
+			if total >= prevLines {
+				deltaLines := total - prevLines
+				c.lastLineCount.Store(total)
+				c.lastSample.Store(now)
+				seconds := float64(elapsed) / float64(time.Second)
+				if seconds > 0 {
+					c.currentLPS.Store(uint64(float64(deltaLines) / seconds))
+				}
 			}
 		}
 	}

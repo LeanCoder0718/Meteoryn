@@ -199,8 +199,12 @@ func (p *RetryPool) EnqueueContext(ctx context.Context, task *RetryTask) bool {
 
 	if p.budget != nil {
 		if block {
-			if err := p.budget.Acquire(ctx, weight); err != nil {
-				recordReject("retry_queue_canceled")
+			if err := p.budget.AcquireWithStop(ctx, weight, p.stopCh); err != nil {
+				if p.closed.Load() {
+					recordReject("retry_pool_closed")
+				} else {
+					recordReject("retry_queue_canceled")
+				}
 				return false
 			}
 		} else {
@@ -291,67 +295,86 @@ func (p *RetryPool) processRetryTask(ctx context.Context, task *RetryTask, resul
 	}
 	defer releaseOnce()
 
-	if p.plane != nil {
-		if err := p.plane.WaitIfPaused(ctx); err != nil {
-			return
-		}
-	}
-
-	task.Attempt++
-
-	if task.Attempt > 1 {
-		backoff := time.Duration(float64(p.opts.InitialBackoff) * math.Pow(2, float64(task.Attempt-2)))
-		if backoff > p.opts.MaxBackoff {
-			backoff = p.opts.MaxBackoff
-		}
-
-		backoffTimer := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			backoffTimer.Stop()
-			return
-		case <-backoffTimer.C:
-		}
-	}
-
-	var out []byte
-	var err error
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				err = fmt.Errorf("panic in retry processFn: %v", r)
+	for {
+		if p.plane != nil {
+			if err := p.plane.WaitIfPaused(ctx); err != nil {
+				return
 			}
+		}
+
+		task.Attempt++
+
+		if task.Attempt > 1 {
+			backoff := time.Duration(float64(p.opts.InitialBackoff) * math.Pow(2, float64(task.Attempt-2)))
+			if backoff > p.opts.MaxBackoff {
+				backoff = p.opts.MaxBackoff
+			}
+
+			backoffTimer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				backoffTimer.Stop()
+				return
+			case <-backoffTimer.C:
+			}
+		}
+
+		var out []byte
+		var err error
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("panic in retry processFn: %v", r)
+				}
+			}()
+			out, err = p.processFn(&task.Line)
 		}()
-		out, err = p.processFn(&task.Line)
-	}()
 
-	if err == nil {
-		p.retrySuccess.Add(1)
-		res := &ChunkResult{
-			SequenceID: 0,
-			Results: []LineResult{
-				{
-					LineID:  task.Line.ID,
-					Success: true,
-					Output:  out,
-					Err:     nil,
+		if err == nil {
+			p.retrySuccess.Add(1)
+			res := &ChunkResult{
+				SequenceID: 0,
+				Results: []LineResult{
+					{
+						LineID:  task.Line.ID,
+						Success: true,
+						Output:  out,
+						Err:     nil,
+					},
 				},
-			},
-		}
+			}
 
-		select {
-		case <-ctx.Done():
+			select {
+			case <-ctx.Done():
+				return
+			case resultQueue <- res:
+			}
 			return
-		case resultQueue <- res:
 		}
-		return
-	}
 
-	task.LastError = err
-	if task.Attempt < task.MaxAttempts && p.classifier(err) {
-		releaseOnce()
-		p.EnqueueContext(ctx, task)
-	} else {
+		task.LastError = err
+		if task.Attempt < task.MaxAttempts && p.classifier(err) {
+			// Intentar re-encolar de forma NO bloqueante bajo sendWg para sincronizar con Close()
+			// y evitar self-deadlock cuando p.queue está llena.
+			p.sendWg.Add(1)
+			sent := false
+			if !p.closed.Load() {
+				select {
+				case p.queue <- task:
+					p.retryEnqueued.Add(1)
+					released = true // propiedad transferida al siguiente worker en cola
+					sent = true
+				default:
+				}
+			}
+			p.sendWg.Done()
+			if sent {
+				return
+			}
+			// Cola llena o cerrando: continuar reintento inline manteniendo el peso en p.budget.
+			continue
+		}
+
 		p.retryFailedDLX.Add(1)
 		p.dlx.Record(RecordItem{
 			Line:        task.Line,
@@ -360,6 +383,7 @@ func (p *RetryPool) processRetryTask(ctx context.Context, task *RetryTask, resul
 			LastError:   task.LastError,
 			Reason:      "max_attempts_exceeded",
 		})
+		return
 	}
 }
 

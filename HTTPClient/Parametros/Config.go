@@ -198,6 +198,7 @@ const (
 func Default() *Config {
 	return &Config{
 		HTTP: HTTPConfig{
+			EnableHTTP1: true,
 			EnableHTTP2: false, // HTTP/1.1 por defecto alineado con perfiles de navegador modernos
 			EnableHTTP3: false,
 		},
@@ -224,12 +225,12 @@ func Default() *Config {
 		Transport: TransportConfig{
 			RequestTimeout:         60 * time.Second,
 			DialTimeout:            15 * time.Second,
-			IdleConnTimeout:        45 * time.Second,
+			IdleConnTimeout:        90 * time.Second,
 			KeepAlive:              60 * time.Second,
 			ReadBufferSize:         4096,
 			WriteBufferSize:        4096,
 			MaxIdleConns:           256,
-			MaxIdleConnsPerHost:    8,
+			MaxIdleConnsPerHost:    16,
 			MaxConnsPerHost:        0,
 			DisableKeepAlives:      false,
 			DisableCompression:     false,
@@ -241,22 +242,22 @@ func Default() *Config {
 			FollowRedirects: true,
 		},
 		Worker: WorkerConfig{
-			RateLimitPerHost:       100,
+			RateLimitPerHost:       0, // sin techo artificial; AutoThrottle y CircuitBreaker regulan la carga
 			RateLimitBurst:         20,
-			RateLimitGlobalPerSec:  0, // off por defecto; TuneForWorkers lo activa
+			RateLimitGlobalPerSec:  0,
 			PoolSize:               10,
-			MaxRequestsPerSession:  10,
+			MaxRequestsPerSession:  200,
 			CircuitBreakerFailures: 5,
 			CircuitBreakerCooldown: 30 * time.Second,
 			AutoThrottle:           true,
 		},
 		Lifecycle: LifecycleConfig{
-			MaxRequestsPerSession: 30,
-			MaxSessionAge:         3 * time.Minute,
-			MaxConsecutiveErrors:  2,
+			MaxRequestsPerSession: 200,
+			MaxSessionAge:         5 * time.Minute,
+			MaxConsecutiveErrors:  3,
 			EnablePreWarm:         true,
 			AutoResetOnRelease:    true,
-			RotateIdentityOnReset: true,
+			RotateIdentityOnReset: false, // conserva Keep-Alive y TLS mientras limpia el Jar entre combos
 		},
 	}
 }
@@ -277,13 +278,15 @@ func (c *Config) Validate() error {
 	if c == nil {
 		return fmt.Errorf("config: config es nil")
 	}
-	if _, _, err := ResolveHTTPVersion(c.HTTP); err != nil {
-		return fmt.Errorf("config: versión HTTP inválida: %w", err)
-	}
 	if c.HTTP.EnableHTTP3 {
 		// net/http stdlib no implementa QUIC/HTTP3: la config sería
 		// mentira silenciosa. Fail fast en vez de degradar.
 		return fmt.Errorf("config: HTTP.EnableHTTP3 no soportado (stdlib sin QUIC); usa EnableHTTP2 o HTTP/1.1: %w", ErrInvalidConfig)
+	}
+	switch c.Transport.TLSVersion {
+	case "", TLSAuto, TLS12, TLS13:
+	default:
+		return fmt.Errorf("config: Transport.TLSVersion inválido %q", c.Transport.TLSVersion)
 	}
 	if c.Worker.PoolSize <= 0 {
 		return fmt.Errorf("config: Worker.PoolSize debe ser > 0, got %d", c.Worker.PoolSize)
@@ -294,11 +297,32 @@ func (c *Config) Validate() error {
 	if c.Transport.DialTimeout <= 0 {
 		return fmt.Errorf("config: Transport.DialTimeout debe ser > 0")
 	}
+	if c.Transport.KeepAlive < 0 {
+		return fmt.Errorf("config: Transport.KeepAlive no puede ser negativo")
+	}
+	if c.Transport.IdleConnTimeout < 0 {
+		return fmt.Errorf("config: Transport.IdleConnTimeout no puede ser negativo")
+	}
+	if c.Transport.MaxIdleConns < 0 {
+		return fmt.Errorf("config: Transport.MaxIdleConns no puede ser negativo")
+	}
 	if c.Transport.MaxIdleConnsPerHost < 0 {
 		return fmt.Errorf("config: Transport.MaxIdleConnsPerHost no puede ser negativo")
 	}
+	if c.Transport.MaxConnsPerHost < 0 {
+		return fmt.Errorf("config: Transport.MaxConnsPerHost no puede ser negativo")
+	}
+	if c.Transport.MaxResponseBodyBytes < 0 {
+		return fmt.Errorf("config: Transport.MaxResponseBodyBytes no puede ser negativo")
+	}
+	if c.Transport.MaxResponseHeaderBytes < 0 {
+		return fmt.Errorf("config: Transport.MaxResponseHeaderBytes no puede ser negativo")
+	}
 	if c.Transport.TLSHandshakeTimeout < 0 {
 		return fmt.Errorf("config: Transport.TLSHandshakeTimeout no puede ser negativo")
+	}
+	if c.Proxy.StickySessionLength < 0 {
+		return fmt.Errorf("config: Proxy.StickySessionLength no puede ser negativo")
 	}
 	if c.Retry.MaxAttempts < 0 {
 		return fmt.Errorf("config: Retry.MaxAttempts no puede ser negativo (%d): %w", c.Retry.MaxAttempts, ErrInvalidConfig)
@@ -306,10 +330,11 @@ func (c *Config) Validate() error {
 	if c.Retry.MaxRetries < 0 {
 		return fmt.Errorf("config: Retry.MaxRetries no puede ser negativo (%d): %w", c.Retry.MaxRetries, ErrInvalidConfig)
 	}
-	if c.Cookie.DisableHostOnly {
-		// No es un error, pero se documenta como advertencia explícita
-		// en el propio tipo; aquí solo lo dejamos pasar (decisión del caller).
-		_ = "advertencia: DisableHostOnly=true reintroduce riesgo de fuga de cookies entre subdominios"
+	if c.Retry.WaitMin < 0 || c.Retry.WaitMax < 0 {
+		return fmt.Errorf("config: Retry.WaitMin y Retry.WaitMax no pueden ser negativos")
+	}
+	if c.Retry.JitterFactor < 0 || c.Retry.JitterFactor > 1 {
+		return fmt.Errorf("config: Retry.JitterFactor debe estar en [0, 1]")
 	}
 	if c.Retry.WaitMin > c.Retry.WaitMax && c.Retry.WaitMax > 0 {
 		return fmt.Errorf("config: Retry.WaitMin no puede ser mayor que WaitMax")

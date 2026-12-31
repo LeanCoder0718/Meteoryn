@@ -50,6 +50,9 @@ func (r *SliceReader) NextChunk() (*Chunk, error) {
 		remaining := len(r.lines) - r.currIdx
 		targetChunkSize = r.sched.CurrentChunkSize(remaining)
 	}
+	if targetChunkSize <= 0 {
+		targetChunkSize = 1
+	}
 
 	chk := r.pool.Get()
 	r.currSeqID++

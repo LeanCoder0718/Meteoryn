@@ -256,6 +256,31 @@ func parseUserInfo(raw string, p *ParsedProxy) error {
 
 // parseLegacyProxy procesa los formatos sin esquema URL.
 func parseLegacyProxy(raw string, p *ParsedProxy) error {
+	if strings.HasPrefix(raw, "[") {
+		endBracket := strings.IndexByte(raw, ']')
+		if endBracket <= 1 || endBracket+1 >= len(raw) || raw[endBracket+1] != ':' {
+			return fmt.Errorf("%w: host IPv6 inválido", ErrInvalidProxy)
+		}
+		p.Host = raw[1:endBracket]
+		rest := raw[endBracket+2:]
+		parts := strings.Split(rest, ":")
+		switch len(parts) {
+		case 1:
+			p.Port = parts[0]
+		case 3:
+			p.Port = parts[0]
+			p.Username = parts[1]
+			p.Password = parts[2]
+		default:
+			return fmt.Errorf(
+				"%w: cantidad inesperada de campos: %d",
+				ErrInvalidProxy,
+				len(parts)+1,
+			)
+		}
+		return nil
+	}
+
 	parts := strings.Split(raw, ":")
 
 	switch len(parts) {

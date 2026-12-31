@@ -151,6 +151,9 @@ type MetricsSnapshot struct {
 
 // Snapshot genera una captura atómica de todas las métricas activas.
 func (m *Metrics) Snapshot() MetricsSnapshot {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
 	total := m.TotalRecords.Load()
 	classified := m.Classified.Load()
 	unknown := m.UnknownCount.Load()
@@ -171,9 +174,6 @@ func (m *Metrics) Snapshot() MetricsSnapshot {
 		regRate = (float64(regional) / float64(totalProxies)) * 100
 		errRate = (float64(errors) / float64(totalProxies)) * 100
 	}
-
-	m.mu.RLock()
-	defer m.mu.RUnlock()
 
 	// 1. Distribución de Países
 	dist := make([]CountryStat, 0, len(m.byCountry))
@@ -276,9 +276,9 @@ func (s MetricsSnapshot) RenderDashboard() string {
 
 	for i := 0; i < limit; i++ {
 		stat := s.CountryDistribution[i]
-		barLen := int(stat.Percentage / 5)
-		if barLen > 20 {
-			barLen = 20
+		barLen := int(stat.Percentage * 16 / 100)
+		if barLen > 16 {
+			barLen = 16
 		}
 		bar := strings.Repeat("█", barLen)
 		b.WriteString(fmt.Sprintf("│ %-5s %-12d %-16s %5.1f%% │\n", stat.Country, stat.Count, bar, stat.Percentage))

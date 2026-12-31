@@ -250,8 +250,6 @@ func (d *DefaultClassifier) Classify(s Signal) ErrorClass {
 			return ClassBusinessLogic
 		}
 		return ClassTransientNetwork
-	case s.StatusCode == 502, s.StatusCode == 504:
-		return ClassTransientNetwork
 	case containsAny(s.BodySample, []string{"COUNTRY_BLOCKED", "country blocked"}):
 		return ClassBlocked
 	case d.NetworkStatusSet[s.StatusCode]:
@@ -346,16 +344,22 @@ func New(cfg RetryConfig, classifier Classifier) *Engine {
 	}
 	if len(cfg.RetryStatusCodes) > 0 || len(cfg.BodyMatch) > 0 {
 		if dc, ok := classifier.(*DefaultClassifier); ok {
-			if dc.CustomRetryStatusSet == nil {
-				dc.CustomRetryStatusSet = make(map[int]bool, len(cfg.RetryStatusCodes))
+			// Clonar para evitar data races o mutar un *DefaultClassifier compartido.
+			cloned := *dc
+			cloned.CustomRetryStatusSet = make(map[int]bool, len(dc.CustomRetryStatusSet)+len(cfg.RetryStatusCodes))
+			for code, v := range dc.CustomRetryStatusSet {
+				cloned.CustomRetryStatusSet[code] = v
 			}
 			for _, code := range cfg.RetryStatusCodes {
-				dc.CustomRetryStatusSet[code] = true
+				cloned.CustomRetryStatusSet[code] = true
 			}
 			if len(cfg.BodyMatch) > 0 {
-				dc.BodyMatch = append([]string(nil), cfg.BodyMatch...)
-				dc.BodyMatchIgnoreCase = cfg.BodyMatchIgnoreCase
+				cloned.BodyMatch = append([]string(nil), cfg.BodyMatch...)
+				cloned.BodyMatchIgnoreCase = cfg.BodyMatchIgnoreCase
+			} else if len(dc.BodyMatch) > 0 {
+				cloned.BodyMatch = append([]string(nil), dc.BodyMatch...)
 			}
+			classifier = &cloned
 		}
 	}
 	return &Engine{
@@ -402,7 +406,10 @@ func (e *Engine) Decide(attempt int, s Signal) Decision {
 			maxAttempts = e.cfg.MaxRetries + 1
 		}
 	}
-	if maxAttempts > 0 && attempt >= maxAttempts {
+	if maxAttempts <= 0 {
+		maxAttempts = 1
+	}
+	if attempt >= maxAttempts {
 		return Decision{Class: class, Action: ActionNone, Retry: false, Reason: "max attempts exhausted"}
 	}
 
@@ -475,12 +482,15 @@ func (e *Engine) backoff(attempt int, class ErrorClass) time.Duration {
 	if base <= 0 {
 		return 0
 	}
+	if attempt < 1 {
+		attempt = 1
+	}
 
 	wait := base * math.Pow(2, float64(attempt-1))
 	if class == ClassRateLimited || class == ClassServerOverloaded {
 		wait *= 1.5
 	}
-	if wait > maxWait {
+	if maxWait > 0 && wait > maxWait {
 		wait = maxWait
 	}
 
@@ -490,6 +500,9 @@ func (e *Engine) backoff(attempt int, class ErrorClass) time.Duration {
 	result := wait + jitter
 	if result < 0 {
 		result = base
+	}
+	if maxWait > 0 && result > maxWait {
+		result = maxWait
 	}
 	return time.Duration(result)
 }

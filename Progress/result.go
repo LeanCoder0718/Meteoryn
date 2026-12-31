@@ -195,20 +195,20 @@ func (fs *FileSink) WriteLine(line []byte) error {
 	}
 
 	n1, err := fs.buf.Write(line)
+	if n1 > 0 {
+		fs.unflushedBytes += int64(n1)
+		fs.totalWritten += int64(n1)
+	}
 	if err != nil {
 		return err
 	}
-	var n2 int
 	if len(line) == 0 || line[len(line)-1] != '\n' {
 		if err := fs.buf.WriteByte('\n'); err != nil {
 			return err
 		}
-		n2 = 1
+		fs.unflushedBytes++
+		fs.totalWritten++
 	}
-
-	written := int64(n1 + n2)
-	fs.unflushedBytes += written
-	fs.totalWritten += written
 
 	if fs.flushEveryBytes > 0 && fs.unflushedBytes >= fs.flushEveryBytes {
 		if err := fs.buf.Flush(); err != nil {

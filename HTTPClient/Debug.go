@@ -252,7 +252,7 @@ func renderDebug(
 	cRed := color.New(color.FgRed)
 
 	// Headers recibidos (azul) + Set-Cookie aparte.
-	color.New(color.FgHiBlue, color.Bold).Println("[Headers Recivied]")
+	color.New(color.FgHiBlue, color.Bold).Println("[Headers Received]")
 	var recvCookies []string
 	var recvHeader http.Header
 	if resp != nil {
@@ -279,7 +279,7 @@ func renderDebug(
 	_, _ = fmt.Fprintln(color.Output)
 
 	// Cookies recibidas (amarillo).
-	_, _ = cYellowBold.Println("[Cookies Recivied]")
+	_, _ = cYellowBold.Println("[Cookies Received]")
 	if len(recvCookies) > 0 {
 		for _, ck := range recvCookies {
 			_, _ = cYellow.Println(ck)

@@ -324,7 +324,6 @@ func (p *CountryProxyPool) releaseMildError(node *ProxyNode) error {
 		return nil
 	}
 	node.activeConns.Add(-1)
-	node.totalFailures.Add(1)
 	return nil
 }
 
@@ -333,13 +332,12 @@ func (p *CountryProxyPool) moveToQuarantine(node *ProxyNode, duration time.Durat
 	if node == nil {
 		return
 	}
+	node.activeConns.Add(-1)
+	node.lastFailure.Store(time.Now().UnixNano())
 	if !node.CompareAndSwapState(ProxyAvailable, ProxyQuarantine) {
 		return
 	}
 
-	node.activeConns.Add(-1)
-	node.lastFailure.Store(time.Now().UnixNano())
-	node.totalFailures.Add(1)
 	node.quarantineUntil.Store(time.Now().Add(duration).UnixNano())
 	p.quarantineCnt.Add(1)
 
@@ -353,20 +351,25 @@ func (p *CountryProxyPool) moveToDead(node *ProxyNode) {
 	if node == nil {
 		return
 	}
-	old := ProxyState(node.state.Load())
-	node.SetState(ProxyDead)
+	node.activeConns.Add(-1)
+	for {
+		old := ProxyState(node.state.Load())
+		if old == ProxyDead {
+			return
+		}
+		if node.CompareAndSwapState(old, ProxyDead) {
+			p.mu.Lock()
+			delete(p.quarantine, node.ID)
+			p.dead[node.ID] = node
+			p.mu.Unlock()
 
-	p.mu.Lock()
-	delete(p.quarantine, node.ID)
-	p.dead[node.ID] = node
-	p.mu.Unlock()
-
-	if old == ProxyAvailable {
-		node.activeConns.Add(-1)
-	} else if old == ProxyQuarantine {
-		p.quarantineCnt.Add(-1)
+			if old == ProxyQuarantine {
+				p.quarantineCnt.Add(-1)
+			}
+			p.deadCount.Add(1)
+			return
+		}
 	}
-	p.deadCount.Add(1)
 }
 
 // recoverQuarantined revisa los proxies en cuarentena y los reactiva si expiró el tiempo.
@@ -734,13 +737,13 @@ func (pm *ProxyManager) Release(node *ProxyNode, execErr error) {
 
 	// Error: evaluar severidad
 	errCount := node.consecutiveErrs.Add(1)
+	totalFails := node.totalFailures.Add(1)
 
 	if pool == nil {
 		return
 	}
 
 	if errCount >= pm.cfg.MaxConsecutiveErrors {
-		totalFails := node.totalFailures.Load()
 		if uint32(totalFails) >= pm.cfg.MaxDeadErrors {
 			pool.moveToDead(node)
 		} else {

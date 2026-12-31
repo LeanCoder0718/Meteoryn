@@ -27,14 +27,16 @@ import (
 // RetryBudget es un contador atómico de reintentos restantes.
 type RetryBudget struct {
 	remaining atomic.Int64
+	unlimited bool
 }
 
 // NewRetryBudget crea un presupuesto de `max` reintentos totales.
-// max <= 0 equivale a presupuesto ilimitado (TryConsume siempre true
-// pero con semántica de "sin límite" — preferible no crear el budget).
+// max <= 0 equivale a presupuesto ilimitado (TryConsume siempre true).
 func NewRetryBudget(max int) *RetryBudget {
-	b := &RetryBudget{}
-	b.remaining.Store(int64(max))
+	b := &RetryBudget{unlimited: max <= 0}
+	if max > 0 {
+		b.remaining.Store(int64(max))
+	}
 	return b
 }
 
@@ -60,8 +62,8 @@ func RetryBudgetFrom(ctx context.Context) *RetryBudget {
 // TryConsume intenta gastar un reintento. Devuelve false cuando el
 // presupuesto está agotado.
 func (b *RetryBudget) TryConsume() bool {
-	if b == nil {
-		return true // sin budget: ilimitado
+	if b == nil || b.unlimited {
+		return true // sin budget o ilimitado
 	}
 	for {
 		cur := b.remaining.Load()

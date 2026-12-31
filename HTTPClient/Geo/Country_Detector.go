@@ -212,6 +212,17 @@ func (d *CountryDetector) detectExplicitTag(input string) CountryCode {
 	trimmed := strings.TrimSpace(input)
 	lower := strings.ToLower(trimmed)
 
+	resolveValidCode := func(code string) (CountryCode, bool) {
+		if cc, ok := d.ccTLDs[code]; ok {
+			return cc, true
+		}
+		upper := strings.ToUpper(code)
+		if _, ok := isoCountrySet[upper]; ok {
+			return CountryCode(upper), true
+		}
+		return Unknown, false
+	}
+
 	// Patrón 0: Búsqueda en campos estructurados tipo clave-valor (ej: "| Country = AR |", "Country: AR", "Pais = AR", "country=[AR]")
 	tagLabels := []string{"country", "pais", "geo", "region", "location"}
 	for _, label := range tagLabels {
@@ -228,11 +239,9 @@ func (d *CountryDetector) detectExplicitTag(input string) CountryCode {
 						c1 := val[1]
 						if c0 >= 'a' && c0 <= 'z' && c1 >= 'a' && c1 <= 'z' {
 							if len(val) == 2 || val[2] == ' ' || val[2] == '|' || val[2] == ';' || val[2] == ']' || val[2] == '}' || val[2] == ')' || val[2] == '"' || val[2] == '\'' || val[2] == '\t' || val[2] == '\n' || val[2] == '\r' {
-								code := val[:2]
-								if cc, ok := d.ccTLDs[code]; ok {
+								if cc, ok := resolveValidCode(val[:2]); ok {
 									return cc
 								}
-								return CountryCode(strings.ToUpper(code))
 							}
 						}
 					}
@@ -265,11 +274,9 @@ func (d *CountryDetector) detectExplicitTag(input string) CountryCode {
 				}
 			}
 			if len(code) == 2 {
-				cStr := string(code)
-				if cc, ok := d.ccTLDs[cStr]; ok {
+				if cc, ok := resolveValidCode(string(code)); ok {
 					return cc
 				}
-				return CountryCode(strings.ToUpper(cStr))
 			}
 		}
 	}
@@ -282,29 +289,49 @@ func (d *CountryDetector) detectExplicitTag(input string) CountryCode {
 			(lower[0] == '<' && lower[3] == '>') {
 			code := lower[1:3]
 			if code[0] >= 'a' && code[0] <= 'z' && code[1] >= 'a' && code[1] <= 'z' {
-				if cc, ok := d.ccTLDs[code]; ok {
+				if cc, ok := resolveValidCode(code); ok {
 					return cc
 				}
-				return CountryCode(strings.ToUpper(code))
 			}
 		}
 	}
 
-	// Patrón 3: "AU | ...", "AU: ...", "AU - ...", "AU_..." al inicio
+	// Patrón 3: "AU | ...", "AU: ...", "AU - ...", "AU\t..." al inicio.
+	// Evitar falsos positivos con combos/emails como "my_user@domain.es:pass",
+	// "id_123@gmail.com:pass" o "go:pass".
 	if len(lower) >= 3 {
 		code := lower[:2]
 		sep := lower[2]
 		if code[0] >= 'a' && code[0] <= 'z' && code[1] >= 'a' && code[1] <= 'z' {
-			if sep == '|' || sep == ':' || sep == '-' || sep == '_' || sep == ' ' || sep == '\t' {
-				if cc, ok := d.ccTLDs[code]; ok {
+			isExplicitSep := false
+			switch sep {
+			case '|', ' ', '\t':
+				isExplicitSep = true
+			case ':':
+				// "AU: email:pass" o "AU: algo"; rechazar "go:pass" (un solo ':' sin espacios ni '@')
+				if (len(lower) > 3 && (lower[3] == ' ' || lower[3] == '\t' || lower[3] == '|')) ||
+					(strings.Count(lower, ":") >= 2 && strings.Contains(lower, "@")) {
+					isExplicitSep = true
+				}
+			case '-', '_':
+				// "AU - ..." o "AU_..."; rechazar si el primer token contiene '@' o '.' (email/host)
+				firstField := lower
+				if sp := strings.IndexAny(firstField, " \t|:"); sp >= 0 {
+					firstField = firstField[:sp]
+				}
+				if !strings.ContainsAny(firstField, "@.") {
+					isExplicitSep = true
+				}
+			}
+			if isExplicitSep {
+				if cc, ok := resolveValidCode(code); ok {
 					return cc
 				}
-				return CountryCode(strings.ToUpper(code))
 			}
 		}
 	}
 
-	// Patrón 4: Primer token (ej: "pais.au", ".pe", "au")
+	// Patrón 4: Primer token (ej: "pais.au", ".pe")
 	firstToken := strings.Fields(lower)
 	if len(firstToken) > 0 {
 		tok := firstToken[0]
@@ -312,16 +339,13 @@ func (d *CountryDetector) detectExplicitTag(input string) CountryCode {
 		if strings.HasPrefix(tok, "pais.") || strings.HasPrefix(tok, "country.") || strings.HasPrefix(tok, "geo.") {
 			parts := strings.Split(tok, ".")
 			if len(parts) >= 2 && len(parts[1]) == 2 {
-				code := parts[1]
-				if cc, ok := d.ccTLDs[code]; ok {
+				if cc, ok := resolveValidCode(parts[1]); ok {
 					return cc
 				}
-				return CountryCode(strings.ToUpper(code))
 			}
 		}
 		if strings.HasPrefix(tok, ".") && len(tok) == 3 {
-			code := tok[1:]
-			if cc, ok := d.ccTLDs[code]; ok {
+			if cc, ok := resolveValidCode(tok[1:]); ok {
 				return cc
 			}
 		}

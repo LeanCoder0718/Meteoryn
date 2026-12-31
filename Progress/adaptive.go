@@ -25,7 +25,7 @@ type AdaptiveScheduler struct {
 	currentChunkSz atomic.Int64
 	ewmaLatency    float64
 	sampleCounter  atomic.Uint64
-	budget         *memoryBudget
+	budget         atomic.Pointer[memoryBudget]
 }
 
 // NewAdaptiveScheduler crea una nueva instancia de AdaptiveScheduler con cálculo de base inicial N/4W.
@@ -57,18 +57,16 @@ func NewAdaptiveScheduler(opts AdaptiveSchedulerOptions) *AdaptiveScheduler {
 	}
 
 	s := &AdaptiveScheduler{
-		opts:   opts,
-		budget: opts.MemoryBudget,
+		opts: opts,
 	}
+	s.budget.Store(opts.MemoryBudget)
 	s.currentChunkSz.Store(int64(initialSz))
 	return s
 }
 
 // SetMemoryBudget vincula dinámicamente un memoryBudget al scheduler.
 func (s *AdaptiveScheduler) SetMemoryBudget(mb *memoryBudget) {
-	s.mu.Lock()
-	s.budget = mb
-	s.mu.Unlock()
+	s.budget.Store(mb)
 }
 
 // CurrentChunkSize retorna el tamaño de chunk recomendado considerando el remanente (Tapering anti-straggler)
@@ -80,8 +78,8 @@ func (s *AdaptiveScheduler) CurrentChunkSize(remainingItems int) int {
 	}
 
 	// Reducir tamaño de chunk bajo presión de RAM para acelerar drenado sin tocar NumWorkers.
-	if s.budget != nil {
-		if pressure := s.budget.PressureRatio(); pressure >= 0.70 {
+	if b := s.budget.Load(); b != nil {
+		if pressure := b.PressureRatio(); pressure >= 0.70 {
 			factor := 1.0 - (pressure-0.70)*2.5
 			if factor < 0.1 {
 				factor = 0.1
@@ -146,6 +144,9 @@ func (s *AdaptiveScheduler) RecordLatency(elapsed time.Duration) {
 	curr := int(s.currentChunkSz.Load())
 	ratio := targetMs / s.ewmaLatency
 	newSize := int(float64(curr) * ratio)
+	if ratio > 1.0 && newSize == curr && curr < s.opts.MaxChunkSize {
+		newSize = curr + 1
+	}
 
 	if newSize < s.opts.MinChunkSize {
 		newSize = s.opts.MinChunkSize

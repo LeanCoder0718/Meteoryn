@@ -52,8 +52,7 @@ func (p *Pipeline) StartKeyboardListener(ctx context.Context, callbacks ...Keybo
 						cb("RESUME", p.CurrentWorkers())
 					}
 				case 's', 'S', 'g', 'G':
-					_, _ = p.SavePending("", "")
-					if cb != nil {
+					if _, err := p.SavePending("", ""); err == nil && cb != nil {
 						cb("SAVE", p.CurrentWorkers())
 					}
 				case '+', '=':

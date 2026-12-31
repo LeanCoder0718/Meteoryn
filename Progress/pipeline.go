@@ -46,7 +46,9 @@ type Pipeline struct {
 	plane         *Plane
 	retryPool     RetryPoolInterface
 	collector     *Collector
+	chunkQueueMu  sync.RWMutex
 	chunkQueue    chan *Chunk
+	sourcePath    string
 
 	closeOnce sync.Once
 
@@ -119,6 +121,12 @@ func (b *PipelineBuilder) WithRetryPool(rp RetryPoolInterface) *PipelineBuilder 
 // WithCollector asigna el recolector de métricas.
 func (b *PipelineBuilder) WithCollector(col *Collector) *PipelineBuilder {
 	b.pipe.collector = col
+	return b
+}
+
+// WithSourcePath registra la ruta del archivo fuente para SavePending en caliente.
+func (b *PipelineBuilder) WithSourcePath(path string) *PipelineBuilder {
+	b.pipe.sourcePath = path
 	return b
 }
 
@@ -238,7 +246,10 @@ func (p *Pipeline) IsPaused() bool {
 
 // ChunkQueue retorna la cola de prefetch de chunks actual.
 func (p *Pipeline) ChunkQueue() <-chan *Chunk {
-	return p.chunkQueue
+	p.chunkQueueMu.RLock()
+	q := p.chunkQueue
+	p.chunkQueueMu.RUnlock()
+	return q
 }
 
 // Close / Stop detiene todos los componentes del pipeline de forma idempotente.
@@ -276,6 +287,9 @@ func (p *Pipeline) SavePending(sourceFilePath string, outputPath string) (string
 	if p.plane == nil {
 		return "", fmt.Errorf("control plane no configurado")
 	}
+	if sourceFilePath == "" {
+		sourceFilePath = p.sourcePath
+	}
 
 	var drainRetry func(w *bufio.Writer) error
 	if p.retryPool != nil {
@@ -305,40 +319,42 @@ func (p *Pipeline) SavePending(sourceFilePath string, outputPath string) (string
 				return err
 			}
 		}
+		var f *os.File
+		var openErr error
+		if spoolFile != "" {
+			f, openErr = os.Open(spoolFile)
+		}
 		p.failedRetryMu.Unlock()
 
-		if spoolFile != "" {
-			f, err := os.Open(spoolFile)
-			if err == nil {
-				r := bufio.NewReaderSize(f, 64*1024)
-				var hdr [12]byte
-				for {
-					if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		if f != nil && openErr == nil {
+			r := bufio.NewReaderSize(f, 64*1024)
+			var hdr [12]byte
+			for {
+				if _, err := io.ReadFull(r, hdr[:]); err != nil {
+					break
+				}
+				cLen := binary.LittleEndian.Uint32(hdr[8:12])
+				content := make([]byte, cLen)
+				if cLen > 0 {
+					if _, err := io.ReadFull(r, content); err != nil {
 						break
 					}
-					cLen := binary.LittleEndian.Uint32(hdr[8:12])
-					content := make([]byte, cLen)
-					if cLen > 0 {
-						if _, err := io.ReadFull(r, content); err != nil {
-							break
-						}
-					}
-					if _, err := w.Write(content); err != nil {
-						f.Close()
-						return err
-					}
-					if _, err := w.WriteString("\n"); err != nil {
-						f.Close()
-						return err
-					}
 				}
-				f.Close()
+				if _, err := w.Write(content); err != nil {
+					f.Close()
+					return err
+				}
+				if _, err := w.WriteString("\n"); err != nil {
+					f.Close()
+					return err
+				}
 			}
+			f.Close()
 		}
 		return nil
 	}
 
-	return p.plane.Save(sourceFilePath, outputPath, p.chunkQueue, drainCombined)
+	return p.plane.Save(sourceFilePath, outputPath, p.ChunkQueue(), drainCombined)
 }
 
 // DrainFailedLines drena todas las líneas fallidas de la última ronda en streaming Zero-RAM.
@@ -506,6 +522,9 @@ func (r *spoolFileReader) NextChunk() (*Chunk, error) {
 		rem := int(r.totalLines - r.readLines)
 		targetSize = r.sched.CurrentChunkSize(rem)
 	}
+	if targetSize <= 0 {
+		targetSize = 1
+	}
 
 	chk := r.pool.Get()
 	r.currSeqID++
@@ -540,6 +559,8 @@ func (r *spoolFileReader) NextChunk() (*Chunk, error) {
 		r.readLines++
 	}
 
+	chk.EndOffset = r.readLines
+
 	if len(chk.Lines) == 0 {
 		r.pool.Put(chk)
 		return nil, io.EOF
@@ -559,13 +580,28 @@ func (r *spoolFileReader) Close() error {
 
 // Run ejecuta el pipeline completo en streaming con Multi-Pass Round Retries y Spooling Zero-RAM.
 func (p *Pipeline) Run(ctx context.Context) (Stats, error) {
+	if p == nil {
+		return Stats{}, fmt.Errorf("pipeline: instancia nil")
+	}
+	if p.reader == nil {
+		return Stats{}, fmt.Errorf("pipeline: reader nil")
+	}
+	if p.pool == nil {
+		return Stats{}, fmt.Errorf("pipeline: worker pool nil")
+	}
+	if p.sink == nil {
+		return Stats{}, fmt.Errorf("pipeline: sink nil")
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	defer p.reader.Close()
 
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+
 	if p.collector != nil {
-		go p.collector.Run(ctx)
+		go p.collector.Run(runCtx)
 	}
 
 	var totalStats Stats
@@ -584,9 +620,18 @@ func (p *Pipeline) Run(ctx context.Context) (Stats, error) {
 		}
 	}()
 
+	finalizeFailed := func() {
+		if initialTotalLines >= totalStats.SuccessLines {
+			totalStats.FailedLines = initialTotalLines - totalStats.SuccessLines
+		} else {
+			totalStats.FailedLines = 0
+		}
+	}
+
 	for round := 0; round <= maxRetries; round++ {
 		spoolWriter, sErr := newSpoolFileWriter()
 		if sErr != nil {
+			finalizeFailed()
 			return totalStats, fmt.Errorf("pipeline: error inicializando spool de reintentos: %w", sErr)
 		}
 
@@ -609,11 +654,13 @@ func (p *Pipeline) Run(ctx context.Context) (Stats, error) {
 		p.activePool = roundPool
 		p.activePoolMu.Unlock()
 
-		roundStats, passErr := p.runPass(ctx, currentReader, roundPool, collectFail)
+		useRetryPool := round == 0 && p.retryPool != nil
+		roundStats, passErr := p.runPass(ctx, currentReader, roundPool, collectFail, useRetryPool)
 		if round == 0 {
 			initialTotalLines = roundStats.TotalLines
 			totalStats.TotalLines = roundStats.TotalLines
 			totalStats.SuccessLines = roundStats.SuccessLines
+			totalStats.FailedLines = roundStats.FailedLines
 			totalStats.TotalChunks = roundStats.TotalChunks
 		} else {
 			totalStats.SuccessLines += roundStats.SuccessLines
@@ -624,12 +671,14 @@ func (p *Pipeline) Run(ctx context.Context) (Stats, error) {
 			if spoolWriter != nil {
 				spoolWriter.Abort()
 			}
+			finalizeFailed()
 			return totalStats, passErr
 		}
 		if ctx.Err() != nil {
 			if spoolWriter != nil {
 				spoolWriter.Abort()
 			}
+			finalizeFailed()
 			return totalStats, ctx.Err()
 		}
 
@@ -637,6 +686,10 @@ func (p *Pipeline) Run(ctx context.Context) (Stats, error) {
 			if spoolWriter != nil {
 				_ = spoolWriter.writer.Flush()
 				p.failedRetryMu.Lock()
+				if p.lastFailedSpool != "" {
+					_ = os.Remove(p.lastFailedSpool)
+					p.lastFailedSpool = ""
+				}
 				if spoolWriter.count > 0 {
 					p.lastFailedSpool = spoolWriter.file.Name()
 					spoolWriter.file.Close()
@@ -677,29 +730,29 @@ func (p *Pipeline) Run(ctx context.Context) (Stats, error) {
 			ChunkSize: chunkSz,
 		})
 		if rErr != nil {
+			finalizeFailed()
 			return totalStats, fmt.Errorf("pipeline: error abriendo reader de spool de reintentos: %w", rErr)
 		}
 		activeSpoolReader = spoolR
 		currentReader = activeSpoolReader
 	}
 
-	if initialTotalLines >= totalStats.SuccessLines {
-		totalStats.FailedLines = initialTotalLines - totalStats.SuccessLines
-	} else {
-		totalStats.FailedLines = 0
-	}
+	finalizeFailed()
 
 	return totalStats, nil
 }
 
 // runPass ejecuta una pasada individual asegurando que todas las goroutines (reader, workers, retry, interceptor)
 // terminen completamente antes de retornar, incluso ante cancelación de contexto.
-func (p *Pipeline) runPass(ctx context.Context, reader ChunkReader, pool WorkerPoolInterface, onLineFail func(line Line, err error)) (Stats, error) {
+func (p *Pipeline) runPass(ctx context.Context, reader ChunkReader, pool WorkerPoolInterface, onLineFail func(line Line, err error), useRetryPool bool) (Stats, error) {
+	if pool == nil {
+		return Stats{}, fmt.Errorf("pipeline: worker pool nil")
+	}
 	passCtx, passCancel := context.WithCancel(ctx)
 	defer passCancel()
 
 	numWorkers := p.numW
-	if pool != nil && pool.NumWorkers() > 0 {
+	if pool.NumWorkers() > 0 {
 		numWorkers = pool.NumWorkers()
 	}
 	if numWorkers <= 0 {
@@ -733,21 +786,25 @@ func (p *Pipeline) runPass(ctx context.Context, reader ChunkReader, pool WorkerP
 		resultBufSize = 8
 	}
 
-	p.chunkQueue = make(chan *Chunk, chunkBufSize)
+	cq := make(chan *Chunk, chunkBufSize)
+	p.chunkQueueMu.Lock()
+	p.chunkQueue = cq
+	p.chunkQueueMu.Unlock()
+
 	rawResultQueue := make(chan *ChunkResult, resultBufSize)
 	sinkResultQueue := make(chan *ChunkResult, resultBufSize)
 
 	var wgPrimary sync.WaitGroup
 	var wgRetry sync.WaitGroup
 
-	if err := pool.Start(passCtx, p.chunkQueue, rawResultQueue, &wgPrimary); err != nil {
-		close(p.chunkQueue)
+	if err := pool.Start(passCtx, cq, rawResultQueue, &wgPrimary); err != nil {
+		close(cq)
 		close(rawResultQueue)
 		close(sinkResultQueue)
 		return Stats{}, err
 	}
 
-	if p.retryPool != nil {
+	if useRetryPool {
 		p.retryPool.Start(passCtx, rawResultQueue, &wgRetry)
 	}
 
@@ -767,7 +824,7 @@ func (p *Pipeline) runPass(ctx context.Context, reader ChunkReader, pool WorkerP
 
 			if res != nil {
 				for _, lr := range res.Results {
-					if !lr.Success && onLineFail != nil && p.retryPool == nil {
+					if !lr.Success && onLineFail != nil && !useRetryPool {
 						onLineFail(lr.Line, lr.Err)
 					}
 				}
@@ -792,7 +849,7 @@ func (p *Pipeline) runPass(ctx context.Context, reader ChunkReader, pool WorkerP
 		defer close(workersDone)
 		wgPrimary.Wait()
 
-		if p.retryPool != nil {
+		if useRetryPool {
 			p.retryPool.Close()
 			wgRetry.Wait()
 		}
@@ -804,7 +861,7 @@ func (p *Pipeline) runPass(ctx context.Context, reader ChunkReader, pool WorkerP
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
-		defer close(p.chunkQueue)
+		defer close(cq)
 		for {
 			if p.plane != nil {
 				if err := p.plane.WaitIfPaused(passCtx); err != nil {
@@ -838,7 +895,7 @@ func (p *Pipeline) runPass(ctx context.Context, reader ChunkReader, pool WorkerP
 				}
 				errChan <- passCtx.Err()
 				return
-			case p.chunkQueue <- chk:
+			case cq <- chk:
 			}
 		}
 	}()

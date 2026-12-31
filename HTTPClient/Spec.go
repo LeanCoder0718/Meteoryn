@@ -8,9 +8,10 @@ type Spec struct {
 	URL         string
 	Body        []byte
 	Headers     map[string][]string
-	Kind        parametros.RequestKind
-	Referer     string
-	MaxAttempts int
+	Kind             parametros.RequestKind
+	Referer          string
+	MaxAttempts      int
+	MaxResponseBytes int64 // Límite opcional por request (0 = usa Transport.MaxResponseBodyBytes)
 	// PreferSameIP: en el PRIMER fallo de transporte (err de red/
 	// proxy, no respuesta HTTP) prefiere ActionReconnect — misma IP
 	// de salida, conexión nueva — en vez de rotar proxy. Útil en

@@ -187,5 +187,19 @@ var FirefoxLayoutSet = LayoutSet{
 				Slot{Name: "cookie", Required: false},
 			),
 		},
+		KindNavigate: {
+			Kind: KindNavigate,
+			Slots: withFirefoxPseudo(
+				Slot{Name: "user-agent", Required: true},
+				Slot{Name: "accept", Required: true, StaticValue: "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8"},
+				Slot{Name: "accept-language", Required: true},
+				Slot{Name: "accept-encoding", Required: true},
+				Slot{Name: "sec-fetch-dest", Required: true, StaticValue: "document"},
+				Slot{Name: "sec-fetch-mode", Required: true, StaticValue: "navigate"},
+				Slot{Name: "sec-fetch-site", Required: true},
+				Slot{Name: "sec-fetch-user", Required: true, StaticValue: "?1"},
+				Slot{Name: "cookie", Required: false},
+			),
+		},
 	},
 }

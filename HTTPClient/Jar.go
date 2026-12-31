@@ -159,17 +159,16 @@ func (j *Jar) storeLocked(host string, c *http.Cookie, reqPath string, now time.
 	clone.Domain = scope
 	clone.Path = path
 	key := cookieKey(clone.Name, path, scope)
-	if _, exists := j.cookies[key]; !exists {
-		j.cookies[key] = &storedCookie{cookie: &clone, createdAt: now}
-		return
-	}
-	j.cookies[key] = &storedCookie{cookie: &clone, createdAt: j.cookies[key].createdAt}
+	j.cookies[key] = &storedCookie{cookie: &clone, createdAt: now}
 }
 
 func (j *Jar) deleteLocked(host string, c *http.Cookie, reqPath string) {
 	path := c.Path
 	if path == "" {
 		path = defaultPath(reqPath)
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
 	}
 	domain := strings.ToLower(strings.TrimSpace(c.Domain))
 	domain = strings.TrimPrefix(domain, ".")
@@ -200,29 +199,32 @@ func (j *Jar) evictLocked() {
 	if limit <= 0 {
 		limit = 180
 	}
-	if len(j.cookies) <= limit {
-		return
-	}
-	keys := make([]string, 0, len(j.cookies))
+	now := time.Now()
+	perScope := make(map[string][]string)
 	for key, sc := range j.cookies {
-		if sc == nil || sc.cookie == nil || isExpired(sc, time.Now()) {
-			keys = append(keys, key)
+		if sc == nil || sc.cookie == nil || isExpired(sc, now) {
+			delete(j.cookies, key)
 			continue
 		}
-		keys = append(keys, key)
+		scope := strings.ToLower(sc.cookie.Domain)
+		perScope[scope] = append(perScope[scope], key)
 	}
-	sort.Slice(keys, func(i, k int) bool {
-		return j.cookies[keys[i]].createdAt.Before(j.cookies[keys[k]].createdAt)
-	})
-	for len(j.cookies) > limit && len(keys) > 0 {
-		victim := keys[0]
-		keys = keys[1:]
-		delete(j.cookies, victim)
+	for _, keys := range perScope {
+		if len(keys) <= limit {
+			continue
+		}
+		sort.Slice(keys, func(i, k int) bool {
+			return j.cookies[keys[i]].createdAt.Before(j.cookies[keys[k]].createdAt)
+		})
+		for len(keys) > limit {
+			delete(j.cookies, keys[0])
+			keys = keys[1:]
+		}
 	}
 }
 
 func cookieKey(name, path, domain string) string {
-	return name + "|" + path + "|" + domain + "|" + domain
+	return name + "|" + path + "|" + domain
 }
 
 func (j *Jar) bucketKey(host string) string {

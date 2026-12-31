@@ -59,6 +59,11 @@ func (mb *memoryBudget) PressureRatio() float64 {
 // Acquire reserva n bytes del presupuesto, bloqueándose respetando ctx.Done() si se supera el límite.
 // Si usedBytes == 0, permite al menos 1 ítem aunque supere el límite para evitar deadlock con líneas gigantes.
 func (mb *memoryBudget) Acquire(ctx context.Context, n int64) error {
+	return mb.AcquireWithStop(ctx, n, nil)
+}
+
+// AcquireWithStop es como Acquire pero también desbloquea si stopCh se cierra.
+func (mb *memoryBudget) AcquireWithStop(ctx context.Context, n int64, stopCh <-chan struct{}) error {
 	if mb == nil || n <= 0 || mb.limitBytes <= 0 {
 		return nil
 	}
@@ -69,6 +74,11 @@ func (mb *memoryBudget) Acquire(ctx context.Context, n int64) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		select {
+		case <-stopCh:
+			return context.Canceled
+		default:
 		}
 
 		mb.mu.Lock()
@@ -82,6 +92,8 @@ func (mb *memoryBudget) Acquire(ctx context.Context, n int64) error {
 		mb.mu.Unlock()
 
 		select {
+		case <-stopCh:
+			return context.Canceled
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ch:

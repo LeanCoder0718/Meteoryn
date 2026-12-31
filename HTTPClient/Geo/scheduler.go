@@ -273,7 +273,10 @@ func (s *GeoScheduler) ReorderCombos(lines []string) []string {
 		return lines
 	}
 
-	// Si el modo es FairShare, entrelazar los registros según Deficit Round Robin
+	// Si el modo es FairShare o PriorityAging, entrelazar los registros para evitar inanición.
+	if s.cfg.Mode == ModePriorityAging || s.cfg.EnablePriorityAging {
+		return s.interleavePriorityAgingLocked()
+	}
 	if s.cfg.Mode == ModeFairShare || s.cfg.EnableFairness {
 		return s.interleaveFairShareLocked()
 	}
@@ -329,6 +332,63 @@ func (s *GeoScheduler) interleaveFairShareLocked() []string {
 	return out
 }
 
+// interleavePriorityAgingLocked entrelaza por quantum y eleva prioridad de grupos
+// pendientes conforme envejecen más allá de AgingThreshold.
+func (s *GeoScheduler) interleavePriorityAgingLocked() []string {
+	out := make([]string, 0, s.totalLoaded)
+	cursors := make([]int, len(s.groupList))
+	ages := make([]int, len(s.groupList))
+	remCount := s.totalLoaded
+
+	quantum := s.cfg.Quantum
+	if quantum <= 0 {
+		quantum = 50
+	}
+	threshold := s.cfg.AgingThreshold
+	if threshold <= 0 {
+		threshold = 5
+	}
+
+	for remCount > 0 {
+		chosen := -1
+		for i, grp := range s.groupList {
+			if cursors[i] >= len(grp.Items) {
+				continue
+			}
+			if ages[i] >= threshold {
+				chosen = i
+				break
+			}
+			if chosen == -1 {
+				chosen = i
+			}
+		}
+		if chosen == -1 {
+			break
+		}
+
+		grp := s.groupList[chosen]
+		cur := cursors[chosen]
+		end := cur + quantum
+		if end > len(grp.Items) {
+			end = len(grp.Items)
+		}
+		chunk := grp.Items[cur:end]
+		out = append(out, chunk...)
+		cursors[chosen] = end
+		ages[chosen] = 0
+		remCount -= len(chunk)
+
+		for i, g := range s.groupList {
+			if i != chosen && cursors[i] < len(g.Items) {
+				ages[i]++
+			}
+		}
+	}
+
+	return out
+}
+
 // GetProcessingOrder retorna la lista ordenada de grupos con sus estadísticas actuales.
 func (s *GeoScheduler) GetProcessingOrder() []GroupSummary {
 	s.mu.RLock()
@@ -345,6 +405,10 @@ func (s *GeoScheduler) GetProcessingOrder() []GroupSummary {
 			pct = (float64(completed+failed) / float64(grp.TotalItems)) * 100.0
 		}
 
+		grp.mu.RLock()
+		state := grp.State
+		grp.mu.RUnlock()
+
 		result[i] = GroupSummary{
 			Country:    grp.Country,
 			Total:      grp.TotalItems,
@@ -352,7 +416,7 @@ func (s *GeoScheduler) GetProcessingOrder() []GroupSummary {
 			Completed:  completed,
 			Failed:     failed,
 			Priority:   grp.Priority,
-			State:      grp.State,
+			State:      state,
 			Percentage: pct,
 		}
 	}

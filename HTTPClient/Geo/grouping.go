@@ -1,6 +1,7 @@
 package geo
 
 import (
+	"sort"
 	"strings"
 )
 
@@ -108,21 +109,36 @@ func (g *GroupingEngine) ReorderNormalizedBatch(records []NormalizedRecord, orde
 				visited[cc] = struct{}{}
 			}
 		}
-		for cc, items := range groups {
+		var remKeys []CountryCode
+		for cc := range groups {
 			if _, ok := visited[cc]; !ok {
-				out = append(out, items...)
+				remKeys = append(remKeys, cc)
 			}
+		}
+		sort.Slice(remKeys, func(i, j int) bool { return remKeys[i] < remKeys[j] })
+		for _, cc := range remKeys {
+			out = append(out, groups[cc]...)
 		}
 		return out
 	}
 
+	var keys []CountryCode
 	var unknownItems []NormalizedRecord
 	for cc, items := range groups {
 		if cc.IsUnknown() {
 			unknownItems = append(unknownItems, items...)
 			continue
 		}
-		out = append(out, items...)
+		keys = append(keys, cc)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if len(groups[keys[i]]) != len(groups[keys[j]]) {
+			return len(groups[keys[i]]) > len(groups[keys[j]])
+		}
+		return keys[i] < keys[j]
+	})
+	for _, cc := range keys {
+		out = append(out, groups[cc]...)
 	}
 
 	if len(unknownItems) > 0 {

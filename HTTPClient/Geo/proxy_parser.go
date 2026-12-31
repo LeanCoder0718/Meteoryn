@@ -51,10 +51,22 @@ func ParseProxy(raw string) (ParsedProxy, error) {
 
 		// Parsear user:pass
 		if uParts := strings.SplitN(userInfo, ":", 2); len(uParts) == 2 {
-			p.Username, _ = url.QueryUnescape(uParts[0])
-			p.Password, _ = url.QueryUnescape(uParts[1])
+			u, err := url.PathUnescape(uParts[0])
+			if err != nil {
+				return ParsedProxy{}, fmt.Errorf("%w: username mal codificado", ErrInvalidProxy)
+			}
+			pass, err := url.PathUnescape(uParts[1])
+			if err != nil {
+				return ParsedProxy{}, fmt.Errorf("%w: password mal codificada", ErrInvalidProxy)
+			}
+			p.Username = u
+			p.Password = pass
 		} else {
-			p.Username, _ = url.QueryUnescape(userInfo)
+			u, err := url.PathUnescape(userInfo)
+			if err != nil {
+				return ParsedProxy{}, fmt.Errorf("%w: username mal codificado", ErrInvalidProxy)
+			}
+			p.Username = u
 		}
 
 		// Parsear host:port
@@ -64,6 +76,25 @@ func ParseProxy(raw string) (ParsedProxy, error) {
 		}
 		p.Host = host
 		p.Port = port
+	} else if strings.HasPrefix(working, "[") {
+		// IPv6 sin '@': [::1]:8080 o [::1]:8080:user:pass
+		endBracket := strings.IndexByte(working, ']')
+		if endBracket <= 1 || endBracket+1 >= len(working) || working[endBracket+1] != ':' {
+			return ParsedProxy{}, fmt.Errorf("%w: host IPv6 inválido", ErrInvalidProxy)
+		}
+		p.Host = working[1:endBracket]
+		rest := working[endBracket+2:]
+		parts := strings.Split(rest, ":")
+		switch len(parts) {
+		case 1:
+			p.Port = parts[0]
+		case 3:
+			p.Port = parts[0]
+			p.Username = parts[1]
+			p.Password = parts[2]
+		default:
+			return ParsedProxy{}, fmt.Errorf("%w: cantidad inesperada de campos separados por ':' (%d)", ErrInvalidProxy, len(parts)+1)
+		}
 	} else {
 		// 3. Formato clásico de lista (host:port:user:pass o host:port)
 		parts := strings.Split(working, ":")
@@ -77,7 +108,15 @@ func ParseProxy(raw string) (ParsedProxy, error) {
 			p.Username = parts[2]
 			p.Password = parts[3]
 		default:
-			return ParsedProxy{}, fmt.Errorf("%w: cantidad inesperada de campos separados por ':' (%d)", ErrInvalidProxy, len(parts))
+			// Soportar marcadores ":country:" / ":region:" en el username (p.ej. host:port:user:country:US:pass)
+			if len(parts) >= 6 && (strings.Contains(working, ":country:") || strings.Contains(working, ":region:")) {
+				p.Host = parts[0]
+				p.Port = parts[1]
+				p.Password = parts[len(parts)-1]
+				p.Username = strings.Join(parts[2:len(parts)-1], ":")
+			} else {
+				return ParsedProxy{}, fmt.Errorf("%w: cantidad inesperada de campos separados por ':' (%d)", ErrInvalidProxy, len(parts))
+			}
 		}
 	}
 
@@ -178,13 +217,13 @@ func extractKnownCountryTag(user string) (tag, prefixStr, suffixStr string, isUp
 		rest := user[pEnd:]
 		endIdx := len(rest)
 		for i, r := range rest {
-			if r == '_' || r == '-' || r == ':' || r == ';' || r == '@' {
+			if r == '_' || r == '-' || r == ':' || r == ';' || r == '@' || r == '.' {
 				endIdx = i
 				break
 			}
 		}
 		rawTag := rest[:endIdx]
-		if len(rawTag) < 2 {
+		if len(rawTag) != 2 || !IsValidISOCountry(rawTag) {
 			continue
 		}
 		return rawTag, user[:pEnd], rest[endIdx:], rawTag == strings.ToUpper(rawTag), true
@@ -206,6 +245,8 @@ func ExtractCountryFromUsername(user string) (detectedRegion string, prefixStr s
 	}
 
 	// 2. Detección general por delimitador (-, _, ., :, =, /) seguido de ISO de 2 letras
+	// Solo al final del usuario/segmento (o en mayúsculas) para no corromper
+	// usernames legítimos con palabras como "-id-", "-in-", "-to-", "-no-".
 	delims := "-_.:=/"
 	for i := 0; i < len(user); i++ {
 		ch := user[i]
@@ -213,8 +254,9 @@ func ExtractCountryFromUsername(user string) (detectedRegion string, prefixStr s
 			if i+3 <= len(user) {
 				candidate := user[i+1 : i+3]
 				if IsValidISOCountry(candidate) {
-					if i+3 == len(user) || strings.IndexByte(delims+";@", user[i+3]) >= 0 {
-						isUp := (candidate == strings.ToUpper(candidate))
+					atEnd := i+3 == len(user) || strings.IndexByte(":;@", user[i+3]) >= 0
+					isUp := candidate == strings.ToUpper(candidate) && candidate != strings.ToLower(candidate)
+					if (atEnd || isUp) && (i+3 == len(user) || strings.IndexByte(delims+";@", user[i+3]) >= 0) {
 						return candidate, user[:i+1], user[i+3:], isUp, true
 					}
 				}
@@ -307,13 +349,17 @@ func ApplyCountryToUsernameWithConfig(user, countryCode string, cfg ProxyProvide
 
 	// Si no tenía tag regional preexistente pero hay un proveedor configurado
 	if cfg.RegionTemplate != "" {
+		placeholder := cfg.CountryPlaceholder
+		if placeholder == "" {
+			placeholder = "{country}"
+		}
 		targetCC := countryCode
 		if cfg.LowercaseCountry {
 			targetCC = strings.ToLower(countryCode)
 		} else {
 			targetCC = strings.ToUpper(countryCode)
 		}
-		regionTag := strings.ReplaceAll(cfg.RegionTemplate, cfg.CountryPlaceholder, targetCC)
+		regionTag := strings.ReplaceAll(cfg.RegionTemplate, placeholder, targetCC)
 		return user + regionTag
 	}
 

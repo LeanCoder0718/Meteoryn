@@ -84,7 +84,7 @@ func (t *Tracker) UpdateWorkerProgress(workerID int, chk *Chunk, lineIndex int) 
 	if chk != nil {
 		wp.SequenceID = chk.SequenceID
 		wp.LineIndex = lineIndex
-		if lineIndex < len(chk.Lines) {
+		if lineIndex >= 0 && lineIndex < len(chk.Lines) {
 			wp.CurrentLine = chk.Lines[lineIndex]
 		}
 	} else {
@@ -242,7 +242,7 @@ func (t *Tracker) SavePendingSnapshot(
 		shard := &t.shards[i]
 		shard.mu.RLock()
 		for _, wp := range shard.progress {
-			if wp.ActiveChunk != nil && wp.LineIndex < len(wp.ActiveChunk.Lines) {
+			if wp.ActiveChunk != nil && wp.LineIndex >= 0 && wp.LineIndex < len(wp.ActiveChunk.Lines) {
 				for _, line := range wp.ActiveChunk.Lines[wp.LineIndex:] {
 					estimatedInMemoryBytes += int64(len(line.Content) + 1)
 				}
@@ -299,31 +299,26 @@ func (t *Tracker) SavePendingSnapshot(
 	for i := 0; i < trackerShardCount; i++ {
 		shard := &t.shards[i]
 		shard.mu.RLock()
+		var shardLines [][]byte
 		for _, wp := range shard.progress {
-			if wp.ActiveChunk != nil && wp.LineIndex < len(wp.ActiveChunk.Lines) {
-				remainingLines := wp.ActiveChunk.Lines[wp.LineIndex:]
-				for _, line := range remainingLines {
-					if _, err := bufWriter.Write(line.Content); err != nil {
-						shard.mu.RUnlock()
-						return "", err
-					}
-					if _, err := bufWriter.WriteString("\n"); err != nil {
-						shard.mu.RUnlock()
-						return "", err
-					}
+			if wp.ActiveChunk != nil && wp.LineIndex >= 0 && wp.LineIndex < len(wp.ActiveChunk.Lines) {
+				for _, line := range wp.ActiveChunk.Lines[wp.LineIndex:] {
+					shardLines = append(shardLines, line.Content)
 				}
 			} else if len(wp.CurrentLine.Content) > 0 {
-				if _, err := bufWriter.Write(wp.CurrentLine.Content); err != nil {
-					shard.mu.RUnlock()
-					return "", err
-				}
-				if _, err := bufWriter.WriteString("\n"); err != nil {
-					shard.mu.RUnlock()
-					return "", err
-				}
+				shardLines = append(shardLines, wp.CurrentLine.Content)
 			}
 		}
 		shard.mu.RUnlock()
+
+		for _, content := range shardLines {
+			if _, err := bufWriter.Write(content); err != nil {
+				return "", err
+			}
+			if _, err := bufWriter.WriteString("\n"); err != nil {
+				return "", err
+			}
+		}
 	}
 
 	if chunkQueue != nil {

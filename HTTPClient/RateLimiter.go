@@ -26,7 +26,8 @@ import (
 // crece demasiado, evitando fugas de memoria con miles de hosts.
 
 const (
-	rateLimiterCleanupThreshold = 4096
+	rateLimiterShards           = 64
+	rateLimiterCleanupThreshold = 64 // por shard (~4096 total)
 	rateLimiterIdleTTL          = 10 * time.Minute
 )
 
@@ -35,12 +36,17 @@ type hostBucket struct {
 	last   time.Time
 }
 
-// HostRateLimiter distribuye tokens por host de forma concurrente.
+type rateLimiterShard struct {
+	mu          sync.Mutex
+	buckets     map[string]*hostBucket
+	lastCleanup time.Time
+}
+
+// HostRateLimiter distribuye tokens por host de forma concurrente y sharded (64 particiones).
 type HostRateLimiter struct {
-	mu      sync.Mutex
-	rate    float64 // tokens por segundo
-	burst   float64
-	buckets map[string]*hostBucket
+	rate   float64 // tokens por segundo
+	burst  float64
+	shards [rateLimiterShards]rateLimiterShard
 }
 
 // NewHostRateLimiter crea un limiter por host. ratePerSec es la tasa
@@ -49,11 +55,23 @@ func NewHostRateLimiter(ratePerSec float64, burst int) *HostRateLimiter {
 	if burst <= 0 {
 		burst = 1
 	}
-	return &HostRateLimiter{
-		rate:    ratePerSec,
-		burst:   float64(burst),
-		buckets: make(map[string]*hostBucket),
+	l := &HostRateLimiter{
+		rate:  ratePerSec,
+		burst: float64(burst),
 	}
+	for i := range l.shards {
+		l.shards[i].buckets = make(map[string]*hostBucket)
+	}
+	return l
+}
+
+func hostShardIdx(host string) int {
+	var h uint32 = 2166136261
+	for i := 0; i < len(host); i++ {
+		h ^= uint32(host[i])
+		h *= 16777619
+	}
+	return int(h & (rateLimiterShards - 1))
 }
 
 // Wait bloquea hasta que haya un token disponible para host o hasta
@@ -68,6 +86,13 @@ func (l *HostRateLimiter) Wait(ctx context.Context, host string) error {
 	}
 	key := strings.ToLower(host)
 
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+
 	for {
 		wait, ok := l.take(key)
 		if ok {
@@ -76,10 +101,19 @@ func (l *HostRateLimiter) Wait(ctx context.Context, host string) error {
 		if wait <= 0 {
 			wait = time.Millisecond
 		}
-		timer := time.NewTimer(wait)
+		if timer == nil {
+			timer = time.NewTimer(wait)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(wait)
+		}
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return fmt.Errorf("%w: %w", parametros.ErrRateLimitExceeded, ctx.Err())
 		case <-timer.C:
 		}
@@ -87,19 +121,20 @@ func (l *HostRateLimiter) Wait(ctx context.Context, host string) error {
 }
 
 // take intenta consumir un token. Si no hay, devuelve cuánto hay que
-// esperar SIN actualizar el timestamp del bucket (el refill se acumula
-// durante la espera).
+// esperar y actualiza el timestamp del bucket para evitar doble conteo
+// de elapsed bajo contención concurrente.
 func (l *HostRateLimiter) take(host string) (time.Duration, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	sh := &l.shards[hostShardIdx(host)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
 
 	now := time.Now()
-	l.cleanupLocked(now)
+	l.cleanupShardLocked(sh, now)
 
-	b := l.buckets[host]
+	b := sh.buckets[host]
 	if b == nil {
 		b = &hostBucket{tokens: l.burst, last: now}
-		l.buckets[host] = b
+		sh.buckets[host] = b
 	}
 
 	// Refill proporcional al tiempo transcurrido.
@@ -108,11 +143,11 @@ func (l *HostRateLimiter) take(host string) (time.Duration, bool) {
 		if b.tokens > l.burst {
 			b.tokens = l.burst
 		}
+		b.last = now
 	}
 
 	if b.tokens >= 1 {
 		b.tokens--
-		b.last = now
 		return 0, true
 	}
 
@@ -120,16 +155,24 @@ func (l *HostRateLimiter) take(host string) (time.Duration, bool) {
 	return time.Duration(need * float64(time.Second)), false
 }
 
-// cleanupLocked purga buckets ociosos cuando el mapa crece demasiado.
-// Caller debe tener l.mu adquirido.
-func (l *HostRateLimiter) cleanupLocked(now time.Time) {
-	if len(l.buckets) < rateLimiterCleanupThreshold {
+// cleanupShardLocked purga buckets ociosos cuando el shard crece demasiado.
+// Caller debe tener sh.mu adquirido.
+func (l *HostRateLimiter) cleanupShardLocked(sh *rateLimiterShard, now time.Time) {
+	if len(sh.buckets) < rateLimiterCleanupThreshold {
 		return
 	}
-	for host, b := range l.buckets {
+	if !sh.lastCleanup.IsZero() && now.Sub(sh.lastCleanup) < 30*time.Second {
+		return
+	}
+	for host, b := range sh.buckets {
 		if now.Sub(b.last) > rateLimiterIdleTTL {
-			delete(l.buckets, host)
+			delete(sh.buckets, host)
 		}
+	}
+	if len(sh.buckets) >= rateLimiterCleanupThreshold {
+		sh.lastCleanup = now
+	} else {
+		sh.lastCleanup = time.Time{}
 	}
 }
 
@@ -138,7 +181,12 @@ func (l *HostRateLimiter) LenBuckets() int {
 	if l == nil {
 		return 0
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.buckets)
+	total := 0
+	for i := range l.shards {
+		sh := &l.shards[i]
+		sh.mu.Lock()
+		total += len(sh.buckets)
+		sh.mu.Unlock()
+	}
+	return total
 }

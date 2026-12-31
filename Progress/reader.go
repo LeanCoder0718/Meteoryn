@@ -48,7 +48,7 @@ type FileReader struct {
 	maxLineBytes int
 	currLineID   uint64
 	currSeqID    uint64
-	currOffset   int64
+	seekOffset   int64
 	bytesReadAcc int64
 	fileSize     int64  // Tamaño total del archivo para estimar items restantes
 	totalLines   uint64 // Líneas leídas hasta ahora
@@ -154,8 +154,9 @@ func (r *FileReader) SeekToOffset(offset int64) error {
 		return fmt.Errorf("error haciendo Seek en archivo fuente: %w", err)
 	}
 	r.bufReader.Reset(r.file)
-	r.currOffset = offset
+	r.seekOffset = offset
 	r.bytesReadAcc = offset
+	r.totalLines = 0
 	return nil
 }
 
@@ -178,10 +179,11 @@ func (r *FileReader) NextChunkContext(ctx context.Context) (*Chunk, error) {
 	if r.sched != nil {
 		remaining := 0
 		if r.totalLines > 0 && r.fileSize > 0 {
-			avgBytesPerLine := float64(r.bytesReadAcc) / float64(r.totalLines)
-			if avgBytesPerLine > 0 {
+			bytesSinceSeek := r.bytesReadAcc - r.seekOffset
+			if bytesSinceSeek > 0 {
+				avgBytesPerLine := float64(bytesSinceSeek) / float64(r.totalLines)
 				remainingBytes := r.fileSize - r.bytesReadAcc
-				if remainingBytes > 0 {
+				if remainingBytes > 0 && avgBytesPerLine > 0 {
 					remaining = int(float64(remainingBytes) / avgBytesPerLine)
 				}
 			}
@@ -218,12 +220,18 @@ func (r *FileReader) NextChunkContext(ctx context.Context) (*Chunk, error) {
 
 	for linesRead < targetChunkSize {
 		if err := ctx.Err(); err != nil {
+			if linesRead > 0 {
+				break
+			}
 			releaseChunkOnErr()
 			return nil, err
 		}
 
 		lineBytes, isEOF, err := r.readLineBytes()
 		if err != nil && err != io.EOF {
+			if linesRead > 0 && !errors.Is(err, ErrLineTooLong) {
+				break
+			}
 			releaseChunkOnErr()
 			return nil, err
 		}
@@ -233,6 +241,9 @@ func (r *FileReader) NextChunkContext(ctx context.Context) (*Chunk, error) {
 			weight := estimateLineWeight(len(trimmed))
 			if r.budget != nil {
 				if err := r.budget.Acquire(ctx, weight); err != nil {
+					if linesRead > 0 {
+						break
+					}
 					releaseChunkOnErr()
 					return nil, err
 				}
@@ -280,11 +291,11 @@ func (r *FileReader) readLineBytes() ([]byte, bool, error) {
 	for {
 		slice, err := r.bufReader.ReadSlice('\n')
 		n := len(slice)
+		r.bytesReadAcc += int64(n)
 		if len(r.lineBuf)+n > maxAllowedRaw {
 			return nil, false, fmt.Errorf("%w (%d bytes)", ErrLineTooLong, r.maxLineBytes)
 		}
 
-		r.bytesReadAcc += int64(n)
 		r.lineBuf = append(r.lineBuf, slice...)
 
 		if err == nil {

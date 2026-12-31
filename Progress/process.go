@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	GeoRoute "RABBIT/HTTPClient/Geo"
@@ -587,22 +588,38 @@ func ProcessCtx(ctx context.Context, source interface{}, fn ProcessFuncCtx, opts
 
 	workerPool := NewWorkerPoolCtx(workerOpts, fn)
 
-	sinkHandler := cfg.resultHandler
-	if cfg.lineHandler != nil {
-		orig := sinkHandler
-		sinkHandler = func(res *ChunkResult) error {
-			if orig != nil {
-				if err := orig(res); err != nil {
-					return err
+	var liveSuccess, liveFailed atomic.Uint64
+	origHandler := cfg.resultHandler
+	sinkHandler := func(res *ChunkResult) error {
+		if res != nil {
+			var s, f uint64
+			for _, lr := range res.Results {
+				if lr.Success {
+					s++
+				} else {
+					f++
 				}
 			}
+			if s > 0 {
+				liveSuccess.Add(s)
+			}
+			if f > 0 {
+				liveFailed.Add(f)
+			}
+		}
+		if origHandler != nil {
+			if err := origHandler(res); err != nil {
+				return err
+			}
+		}
+		if cfg.lineHandler != nil && res != nil {
 			for _, lr := range res.Results {
 				if err := cfg.lineHandler(lr); err != nil {
 					return err
 				}
 			}
-			return nil
 		}
+		return nil
 	}
 
 	sink := NewWriterSink(sinkHandler)
@@ -613,6 +630,10 @@ func ProcessCtx(ctx context.Context, source interface{}, fn ProcessFuncCtx, opts
 		WithControlPlane(plane).
 		WithCollector(collector).
 		WithMaxRetries(cfg.maxRetries)
+
+	if srcPath, ok := source.(string); ok {
+		builder.WithSourcePath(srcPath)
+	}
 
 	if cfg.retryClassifier != nil {
 		builder.WithRetryClassifier(cfg.retryClassifier)
@@ -649,10 +670,17 @@ func ProcessCtx(ctx context.Context, source interface{}, fn ProcessFuncCtx, opts
 				case <-runCtx.Done():
 					return
 				case <-ticker.C:
+					succ := liveSuccess.Load()
+					fail := liveFailed.Load()
+					total := collector.TotalProcessedLines()
+					if succ+fail > total {
+						total = succ + fail
+					}
 					cfg.onProgressUpdate(
 						Stats{
-							TotalLines:   collector.TotalProcessedLines(),
-							SuccessLines: collector.TotalProcessedLines(),
+							TotalLines:   total,
+							SuccessLines: succ,
+							FailedLines:  fail,
 						},
 						collector.LinesPerSecond(),
 						pipe.CurrentWorkers(),

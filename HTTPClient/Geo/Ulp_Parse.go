@@ -101,19 +101,30 @@ func (p *ULPParser) ParseULPLine(rawLine string) (ULPRecord, error) {
 		// Caso Combo (User:Pass) ingresado en parser ULP
 		user = parts[0]
 		pass = parts[1]
+	} else if (strings.HasPrefix(parts[0], "http") || strings.HasPrefix(parts[0], "https")) && strings.HasPrefix(parts[1], "//") {
+		// URL con esquema:
+		//   https://example.com:user:pass (4+ partes)
+		//   https://example.com:8080/login:user:pass (5+ partes con puerto)
+		if len(parts) < 4 {
+			return ULPRecord{Raw: rawLine}, ErrMalformedLine
+		}
+		if len(parts) >= 5 && isPortNumber(parts[2]) {
+			service = parts[0] + ":" + parts[1] + ":" + parts[2]
+			user = parts[3]
+			pass = strings.Join(parts[4:], ":")
+		} else {
+			service = parts[0] + ":" + parts[1]
+			user = parts[2]
+			pass = strings.Join(parts[3:], ":")
+		}
 	} else if len(parts) == 3 {
 		// Formato ULP estándar: Service:User:Password
 		service = parts[0]
 		user = parts[1]
 		pass = parts[2]
 	} else {
-		// 4 o más partes (3+ colons)
-		// 1. Verificar si la primera parte es http/https y la segunda comienza con //
-		if (strings.HasPrefix(parts[0], "http") || strings.HasPrefix(parts[0], "https")) && strings.HasPrefix(parts[1], "//") {
-			service = parts[0] + ":" + parts[1]
-			user = parts[2]
-			pass = strings.Join(parts[3:], ":")
-		} else if strings.Contains(parts[0], ".") && isPortNumber(parts[1]) && strings.Contains(parts[1], "/") {
+		// 4 o más partes (3+ colons) sin esquema http/https
+		if strings.Contains(parts[0], ".") && isPortNumber(parts[1]) && strings.Contains(parts[1], "/") {
 			// Caso host:port/path:user:pass
 			service = parts[0] + ":" + parts[1]
 			user = parts[2]
@@ -258,13 +269,21 @@ func ParseULPBytesZeroCopy(line []byte) (service, user, pass []byte, ok bool) {
 	}
 	idx2 += idx1 + 1
 
-	// Manejo de URLs con esquema http:// o https://
+	// Manejo de URLs con esquema http:// o https:// (con o sin :puerto)
 	if bytes.HasPrefix(line, []byte("http")) && bytes.HasPrefix(line[idx1+1:], []byte("//")) {
 		idx3 := bytes.IndexByte(line[idx2+1:], ':')
-		if idx3 != -1 {
-			idx3 += idx2 + 1
-			return line[:idx2], line[idx2+1 : idx3], line[idx3+1:], true
+		if idx3 == -1 {
+			return nil, nil, nil, false
 		}
+		idx3 += idx2 + 1
+		if isPortNumber(string(line[idx2+1 : idx3])) {
+			idx4 := bytes.IndexByte(line[idx3+1:], ':')
+			if idx4 != -1 {
+				idx4 += idx3 + 1
+				return line[:idx3], line[idx3+1 : idx4], line[idx4+1:], true
+			}
+		}
+		return line[:idx2], line[idx2+1 : idx3], line[idx3+1:], true
 	}
 
 	return line[:idx1], line[idx1+1 : idx2], line[idx2+1:], true
@@ -313,9 +332,14 @@ func (p *ULPParser) ProcessFileParallelBlocks(filePath string, workers int, onRe
 			workers = 2
 		}
 	}
+	if int64(workers) > totalBytes {
+		workers = int(totalBytes)
+	}
 
 	chunkSize := totalBytes / int64(workers)
 	var totalProcessed atomic.Int64
+	var errOnce sync.Once
+	var firstErr error
 	var wg sync.WaitGroup
 
 	for w := 0; w < workers; w++ {
@@ -331,46 +355,93 @@ func (p *ULPParser) ProcessFileParallelBlocks(filePath string, workers int, onRe
 
 			f, err := os.Open(filePath)
 			if err != nil {
+				errOnce.Do(func() { firstErr = err })
 				return
 			}
 			defer f.Close()
-
-			bufSize := endOff - startOff + 65536
-			buf := make([]byte, bufSize)
 
 			readStart := startOff
 			if startOff > 0 {
 				readStart = startOff - 1
 			}
 
-			n, err := f.ReadAt(buf, readStart)
-			if err != nil && err.Error() != "EOF" && n == 0 {
+			// Leer suficiente para llegar al menos hasta endOff y terminar la línea límite.
+			readChunk := func(offset int64, minLen int64) ([]byte, error) {
+				if minLen <= 0 {
+					minLen = 65536
+				}
+				buf := make([]byte, minLen)
+				n, rErr := f.ReadAt(buf, offset)
+				if rErr != nil && rErr != io.EOF {
+					return nil, rErr
+				}
+				data := buf[:n]
+				// Si no alcanzamos EOF y la última línea excede minLen, seguir leyendo hasta '\n' o EOF.
+				curOff := offset + int64(n)
+				for rErr != io.EOF && curOff < totalBytes && bytes.IndexByte(data, '\n') == -1 {
+					extra := make([]byte, 65536)
+					en, eErr := f.ReadAt(extra, curOff)
+					if eErr != nil && eErr != io.EOF {
+						return nil, eErr
+					}
+					if en == 0 {
+						break
+					}
+					data = append(data, extra[:en]...)
+					curOff += int64(en)
+					rErr = eErr
+				}
+				return data, nil
+			}
+
+			data, rErr := readChunk(readStart, (endOff-readStart)+65536)
+			if rErr != nil {
+				errOnce.Do(func() { firstErr = rErr })
 				return
 			}
-			data := buf[:n]
 
 			// Alinear inicio con el primer \n si no somos el primer bloque
+			actualStart := readStart
 			if startOff > 0 {
 				nl := bytes.IndexByte(data, '\n')
 				if nl == -1 {
 					return
 				}
 				data = data[nl+1:]
+				actualStart = readStart + int64(nl+1)
 			}
 
-			bytesToProcess := endOff - startOff
+			// Si la última línea dentro del bloque excede los 65536 bytes extra, leer el resto hasta '\n'.
+			bytesToProcess := endOff - actualStart
 			var count int64
 
-			for len(data) > 0 && bytesToProcess > 0 {
+			for bytesToProcess > 0 && len(data) > 0 {
 				nl := bytes.IndexByte(data, '\n')
 				var line []byte
 				if nl == -1 {
+					// Intentar leer el resto de la línea si aún no estamos en EOF.
+					nextOff := actualStart + int64(len(data))
+					if nextOff < totalBytes {
+						more, mErr := readChunk(nextOff, 65536)
+						if mErr != nil {
+							errOnce.Do(func() { firstErr = mErr })
+							return
+						}
+						if len(more) > 0 {
+							data = append(data, more...)
+							continue
+						}
+					}
 					line = data
+					actualStart += int64(len(data))
+					bytesToProcess -= int64(len(data))
 					data = nil
 				} else {
 					line = data[:nl]
 					data = data[nl+1:]
-					bytesToProcess -= int64(nl + 1)
+					consumed := int64(nl + 1)
+					actualStart += consumed
+					bytesToProcess -= consumed
 				}
 
 				svc, user, pass, ok := ParseULPBytesZeroCopy(line)
@@ -385,5 +456,5 @@ func (p *ULPParser) ProcessFileParallelBlocks(filePath string, workers int, onRe
 	}
 
 	wg.Wait()
-	return totalProcessed.Load(), nil
+	return totalProcessed.Load(), firstErr
 }

@@ -49,8 +49,11 @@ type Pool struct {
 	maxFlight int
 	limit     atomic.Int64
 	inFlight  atomic.Int64
-	wake      chan struct{}
+	wakeMu    sync.Mutex
+	waiters   []chan struct{}
 
+	closeMu      sync.RWMutex
+	inFlightWg   sync.WaitGroup
 	closed       atomic.Bool
 	stopThrottle chan struct{}
 	throttleWg   sync.WaitGroup
@@ -156,7 +159,6 @@ func New(cfg *parametros.Config, opts PoolOptions, sessionOpts ...httpclient.Ses
 		sessionOpts:  poolOpts,
 		sem:          make(chan struct{}, maxInFlight),
 		maxFlight:    maxInFlight,
-		wake:         make(chan struct{}, 1),
 		stopThrottle: make(chan struct{}),
 		cb:           cb,
 		latency:      latency,
@@ -201,11 +203,16 @@ func (p *Pool) throttleLoop() {
 
 		cur := p.limit.Load()
 		rate := float64(dErr) / float64(dTotal)
+		var deltaWake int
 		switch {
 		case rate > 0.4:
-			// Estrangulamiento: -25% por tick, suelo en 4.
+			// Estrangulamiento: -25% por tick, suelo en min(4, maxFlight).
 			next := cur * 3 / 4
-			if min := int64(4); next < min {
+			min := int64(4)
+			if min > int64(p.maxFlight) {
+				min = int64(p.maxFlight)
+			}
+			if next < min {
 				next = min
 			}
 			if next < cur {
@@ -217,49 +224,146 @@ func (p *Pool) throttleLoop() {
 			if max := int64(p.maxFlight); next > max {
 				next = max
 			}
-			p.limit.Store(next)
+			if next > cur {
+				p.limit.Store(next)
+				deltaWake = int(next - cur)
+			}
 		}
-		// Despertar a los que esperan slot por si el límite bajó/subió.
+		// Despertar solo tantos waiters como nuevos cupos abiertos (cero thundering herd).
+		if deltaWake > 0 {
+			p.notifyN(deltaWake)
+		}
+	}
+}
+
+func (p *Pool) enqueueWaiter() chan struct{} {
+	ch := make(chan struct{}, 1)
+	p.wakeMu.Lock()
+	p.waiters = append(p.waiters, ch)
+	p.wakeMu.Unlock()
+	return ch
+}
+
+func (p *Pool) removeWaiter(ch chan struct{}) {
+	p.wakeMu.Lock()
+	for i, w := range p.waiters {
+		if w == ch {
+			copy(p.waiters[i:], p.waiters[i+1:])
+			p.waiters[len(p.waiters)-1] = nil
+			p.waiters = p.waiters[:len(p.waiters)-1]
+			break
+		}
+	}
+	p.wakeMu.Unlock()
+}
+
+func (p *Pool) notifyN(n int) {
+	if n <= 0 {
+		return
+	}
+	p.wakeMu.Lock()
+	count := len(p.waiters)
+	if count == 0 {
+		p.wakeMu.Unlock()
+		return
+	}
+	if n > count {
+		n = count
+	}
+	toWake := make([]chan struct{}, n)
+	copy(toWake, p.waiters[:n])
+	remaining := count - n
+	copy(p.waiters, p.waiters[n:])
+	for i := remaining; i < count; i++ {
+		p.waiters[i] = nil
+	}
+	p.waiters = p.waiters[:remaining]
+	p.wakeMu.Unlock()
+
+	for _, ch := range toWake {
 		select {
-		case p.wake <- struct{}{}:
+		case ch <- struct{}{}:
 		default:
 		}
 	}
 }
 
 // acquireSlot bloquea hasta obtener un slot de concurrencia o hasta
-// que el contexto se cancele (backpressure real). El límite efectivo
-// es min(limit dinámico del auto-throttle, cap(sem)).
+// que el contexto se cancele (backpressure real). Despierta 1 goroutine
+// por slot liberado (FIFO sin thundering herd para 5000+ goroutines).
 func (p *Pool) acquireSlot(ctx context.Context) error {
 	p.pendingRequests.Add(1)
 	defer p.pendingRequests.Add(-1)
+
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 
 	for {
 		if p.closed.Load() {
 			return parametros.ErrPoolClosed
 		}
-		// Gate del límite dinámico: solo intentar el semáforo si hay
-		// cupo según inFlight < limit. El overshoot entre el check y
-		// el Add está acotado por la concurrencia real de goroutines.
-		if p.inFlight.Load() < p.limit.Load() {
-			select {
-			case p.sem <- struct{}{}:
-				p.inFlight.Add(1)
-				p.executingReqs.Add(1)
-				p.activeSessions.Add(1)
-				p.totalRequests.Add(1)
-				return nil
-			default:
+
+		// Reserva atómica contra p.limit para evitar overshoot bajo contención.
+		reserved := false
+		for {
+			cur := p.inFlight.Load()
+			lim := p.limit.Load()
+			if cur >= lim {
+				break
+			}
+			if p.inFlight.CompareAndSwap(cur, cur+1) {
+				reserved = true
+				break
 			}
 		}
+		if reserved {
+			select {
+			case p.sem <- struct{}{}:
+				p.executingReqs.Add(1)
+				p.activeSessions.Add(1)
+				return nil
+			default:
+				p.inFlight.Add(-1)
+			}
+		}
+
+		waitCh := p.enqueueWaiter()
+
+		// Doble check después de encolar para evitar perder un release concurrente.
+		if !p.closed.Load() && p.inFlight.Load() < p.limit.Load() {
+			p.removeWaiter(waitCh)
+			continue
+		}
+
+		if timer == nil {
+			timer = time.NewTimer(200 * time.Millisecond)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(200 * time.Millisecond)
+		}
+
 		select {
+		case <-p.stopThrottle:
+			p.removeWaiter(waitCh)
+			return parametros.ErrPoolClosed
 		case <-ctx.Done():
+			p.removeWaiter(waitCh)
 			p.timeouts.Add(1)
 			return ctx.Err()
-		case <-p.wake:
-			// releaseSlot o throttleLoop avisaron: reintentar.
-		case <-time.After(200 * time.Millisecond):
-			// Tick de seguridad por si una señal se perdió.
+		case <-waitCh:
+			// releaseSlot o throttleLoop nos despertó directamente.
+		case <-timer.C:
+			p.removeWaiter(waitCh)
+			// Tick de seguridad por si el límite bajó/subió.
 		}
 	}
 }
@@ -267,13 +371,10 @@ func (p *Pool) acquireSlot(ctx context.Context) error {
 func (p *Pool) releaseSlot() {
 	select {
 	case <-p.sem:
-		p.inFlight.Add(-1)
 		p.executingReqs.Add(-1)
 		p.activeSessions.Add(-1)
-		select {
-		case p.wake <- struct{}{}:
-		default:
-		}
+		p.inFlight.Add(-1)
+		p.notifyN(1)
 	default:
 	}
 }
@@ -288,24 +389,35 @@ func (p *Pool) releaseSession(h *httpclient.SessionHandle, execErr error) {
 	if h == nil {
 		return
 	}
+	p.totalRequests.Add(1)
 	if execErr == nil {
 		p.succRequests.Add(1)
 	} else {
 		p.failRequests.Add(1)
-		if errors.Is(execErr, context.DeadlineExceeded) {
-			p.timeouts.Add(1)
-		}
 	}
 	p.lifecycle.Release(h, execErr)
+}
+
+func (p *Pool) enterInFlight() bool {
+	p.closeMu.RLock()
+	if p.closed.Load() {
+		p.closeMu.RUnlock()
+		return false
+	}
+	p.inFlightWg.Add(1)
+	p.closeMu.RUnlock()
+	return true
 }
 
 // Do ejecuta UNA petición Spec con una sesión del pool.
 // Los reintentos internos de la petición los gestiona Session.Do
 // según cfg.Retry (Spec.MaxAttempts puede sobreescribirlos).
 func (p *Pool) Do(ctx context.Context, spec httpclient.Spec) (*httpclient.Result, error) {
-	if p.closed.Load() {
+	if !p.enterInFlight() {
 		return nil, parametros.ErrPoolClosed
 	}
+	defer p.inFlightWg.Done()
+
 	if err := p.acquireSlot(ctx); err != nil {
 		return nil, fmt.Errorf("workers: backpressure - %w: %v", parametros.ErrBackpressureTimeout, err)
 	}
@@ -317,7 +429,9 @@ func (p *Pool) Do(ctx context.Context, spec httpclient.Spec) (*httpclient.Result
 
 	handle, err := p.acquireSession(ctx)
 	if err != nil {
-		p.connErrors.Add(1)
+		p.totalRequests.Add(1)
+		p.failRequests.Add(1)
+		p.accountResult(nil, err)
 		return nil, fmt.Errorf("workers: obteniendo sesión: %w", err)
 	}
 
@@ -337,9 +451,11 @@ func (p *Pool) Do(ctx context.Context, spec httpclient.Spec) (*httpclient.Result
 // ejecuta exactamente una vez; si encadena varias s.Do(), todas
 // comparten cookies/keep-alive/stickyID de la misma sesión.
 func (p *Pool) Run(ctx context.Context, job Job) (*httpclient.Result, error) {
-	if p.closed.Load() {
+	if !p.enterInFlight() {
 		return nil, parametros.ErrPoolClosed
 	}
+	defer p.inFlightWg.Done()
+
 	if err := p.acquireSlot(ctx); err != nil {
 		return nil, fmt.Errorf("workers: backpressure - %w: %v", parametros.ErrBackpressureTimeout, err)
 	}
@@ -351,7 +467,9 @@ func (p *Pool) Run(ctx context.Context, job Job) (*httpclient.Result, error) {
 
 	handle, err := p.acquireSession(ctx)
 	if err != nil {
-		p.connErrors.Add(1)
+		p.totalRequests.Add(1)
+		p.failRequests.Add(1)
+		p.accountResult(nil, err)
 		return nil, fmt.Errorf("workers: obteniendo sesión: %w", err)
 	}
 
@@ -377,9 +495,11 @@ func (p *Pool) Run(ctx context.Context, job Job) (*httpclient.Result, error) {
 // agregado (errors.Join) con todos los fallos. Si ctx se cancela a
 // mitad, se detiene y devuelve lo acumulado.
 func (p *Pool) DoBatch(ctx context.Context, specs []httpclient.Spec) ([]*httpclient.Result, error) {
-	if p.closed.Load() {
+	if !p.enterInFlight() {
 		return nil, parametros.ErrPoolClosed
 	}
+	defer p.inFlightWg.Done()
+
 	results := make([]*httpclient.Result, len(specs))
 	if len(specs) == 0 {
 		return results, nil
@@ -395,7 +515,9 @@ func (p *Pool) DoBatch(ctx context.Context, specs []httpclient.Spec) ([]*httpcli
 
 	handle, err := p.acquireSession(ctx)
 	if err != nil {
-		p.connErrors.Add(1)
+		p.totalRequests.Add(1)
+		p.failRequests.Add(1)
+		p.accountResult(nil, err)
 		return nil, fmt.Errorf("workers: obteniendo sesión: %w", err)
 	}
 
@@ -406,12 +528,14 @@ func (p *Pool) DoBatch(ctx context.Context, specs []httpclient.Spec) ([]*httpcli
 	var errs []error
 	for i := range specs {
 		if err := ctx.Err(); err != nil {
+			p.accountResult(nil, err)
 			errs = append(errs, err)
 			break
 		}
 		res, derr := handle.Session.Do(ctx, specs[i])
 		results[i] = res
 		if derr != nil {
+			p.accountResult(res, derr)
 			errs = append(errs, fmt.Errorf("spec[%d] %s: %w", i, specs[i].URL, derr))
 		}
 	}
@@ -431,7 +555,6 @@ func (p *Pool) DoBatch(ctx context.Context, specs []httpclient.Spec) ([]*httpcli
 	if !ok && len(errs) > 0 {
 		firstErr = errs[0]
 	}
-	p.accountResult(nil, firstErr)
 	execErr = firstErr
 
 	return results, errors.Join(errs...)
@@ -630,13 +753,18 @@ func (p *Pool) MetricsJSON() ([]byte, error) {
 	return json.Marshal(payload{HTTPDetailedMetrics: m, Latency: lat})
 }
 
-// Close cierra el pool y todas sus sesiones.
+// Close cierra el pool y todas sus sesiones tras esperar las operaciones en vuelo.
 func (p *Pool) Close() {
+	p.closeMu.Lock()
 	if !p.closed.CompareAndSwap(false, true) {
+		p.closeMu.Unlock()
 		return
 	}
+	p.closeMu.Unlock()
+
 	close(p.stopThrottle)
 	p.throttleWg.Wait()
+	p.inFlightWg.Wait()
 	if p.lifecycle != nil {
 		p.lifecycle.Close()
 	}

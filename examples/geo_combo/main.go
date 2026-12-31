@@ -34,7 +34,6 @@ import (
 	"os"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	httpclient "RABBIT/HTTPClient"
@@ -62,6 +61,8 @@ func main() {
 
 	// ---- Config del stack HTTP ----
 	cfg := parametros.TuneForWorkers(parametros.Default(), totalWorkers)
+	cfg.Retry.MaxAttempts = 2 // 1 intento + 1 retry HTTP; Progress gestiona reintentos adicionales sin multiplicar tráfico
+	cfg.Retry.MaxRetries = 1
 	cfg.Retry.BodyMatch = []string{"not available in your country", "no está disponible en tu país"}
 	cfg.Retry.BodyMatchIgnoreCase = true
 
@@ -98,7 +99,6 @@ func main() {
 		defer outFile.Close()
 	}
 	var outMu sync.Mutex
-	var okCount, failCount atomic.Uint64
 
 	// ---- Pipeline Progress: lectura + N workers + reintentos ----
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
@@ -112,9 +112,10 @@ func main() {
 			// Session.Do reescribe el -country-XX del proxy si hace falta.
 			res, err := pool.Run(ctx, func(ctx context.Context, s *httpclient.Session) (*httpclient.Result, error) {
 				return s.Do(ctx, httpclient.Spec{
-					Method: "GET",
-					URL:    target,
-					Kind:   parametros.KindXHR,
+					Method:           "GET",
+					URL:              target,
+					Kind:             parametros.KindXHR,
+					MaxResponseBytes: 64 * 1024, // aborta respuestas inesperadamente grandes para ahorrar proxy
 					Headers: map[string][]string{
 						"Accept":          {"application/json"},
 						"Accept-Language": {"es-419,es;q=0.9"},
@@ -122,32 +123,32 @@ func main() {
 				})
 			})
 			if err != nil {
-				failCount.Add(1)
 				return nil, err
 			}
 			defer res.Release()
 
 			if res.StatusCode != 200 {
-				failCount.Add(1)
 				return nil, fmt.Errorf("HTTP %d", res.StatusCode)
 			}
 
 			// Copiar el body ANTES de Release (aliasa el buffer pooled).
 			body := append([]byte(nil), res.Body...)
-			okCount.Add(1)
 
 			if outFile != nil {
 				outMu.Lock()
-				fmt.Fprintf(outFile, "%s\t%s\t%s\n", line.Content, res.Header.Get("X-Exit-IP"), body)
+				_, wErr := fmt.Fprintf(outFile, "%s\t%s\t%s\n", line.Content, res.Header.Get("X-Exit-IP"), body)
 				outMu.Unlock()
+				if wErr != nil {
+					return nil, fmt.Errorf("escribiendo salida: %w", wErr)
+				}
 			}
 			return body, nil
 		},
 		progress.WithWorkers(totalWorkers),          // N workers exactos
 		progress.WithCountryContext(),               // país de cada línea → ctx
-		progress.WithInlineRetries(3),               // reintento en caliente por línea
-		progress.WithInlineRetryBackoff(150*time.Millisecond, 8*time.Second),
-		progress.WithMaxRetries(1),                  // 1 ronda de respaldo
+		progress.WithInlineRetries(2),               // reintento en caliente acotado para no gastar proxy de más
+		progress.WithInlineRetryBackoff(150*time.Millisecond, 5*time.Second),
+		progress.WithMaxRetries(0),                  // sin ronda extra redundante sobre el mismo archivo
 		progress.WithRetryClassifier(func(err error) bool {
 			return err != nil // TODO error reintentable en caliente
 		}),
@@ -156,11 +157,14 @@ func main() {
 	)
 
 	elapsed := time.Since(start)
+	if err != nil {
+		fmt.Printf("\nError ejecutando pipeline: %v\n", err)
+	}
 	fmt.Printf("\n========== RESULTADO ==========\n")
 	fmt.Printf("Duración:      %s\n", elapsed.Round(time.Millisecond))
 	fmt.Printf("Líneas:        %d\n", stats.TotalLines)
-	fmt.Printf("Éxitos:        %d\n", okCount.Load())
-	fmt.Printf("Fallos:        %d\n", failCount.Load())
+	fmt.Printf("Éxitos:        %d\n", stats.SuccessLines)
+	fmt.Printf("Fallos:        %d\n", stats.FailedLines)
 	if stats.TotalLines > 0 {
 		fmt.Printf("LPS:           %.0f líneas/s\n", float64(stats.TotalLines)/elapsed.Seconds())
 	}

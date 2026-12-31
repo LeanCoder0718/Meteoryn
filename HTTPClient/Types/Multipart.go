@@ -87,12 +87,22 @@ func (m *MultipartBuilder) AddFile(name, filename, contentType string, data []by
 }
 
 func (m *MultipartBuilder) SetBoundary(boundary string) *MultipartBuilder {
-	m.boundary = boundary
+	if m == nil {
+		m = NewMultipart()
+	}
+	m.boundary = sanitizeHeaderValue(boundary)
 	return m
 }
 
 func (m *MultipartBuilder) Fields() []MultipartField {
+	if m == nil {
+		return nil
+	}
 	return m.fields
+}
+
+func sanitizeHeaderValue(v string) string {
+	return strings.NewReplacer("\r", "", "\n", "").Replace(v)
 }
 
 func (m *MultipartBuilder) estimateSize(boundary string) int {
@@ -111,7 +121,7 @@ func (m *MultipartBuilder) estimateSize(boundary string) int {
 		if f.ContentType != "" {
 			total += 16 + len(f.ContentType) + 2
 		} else if f.Filename != "" {
-			total += 39 // Content-Type: application/octet-stream\r\n
+			total += 40 // Content-Type: application/octet-stream\r\n
 		}
 		total += 2
 		if len(f.Data) > 0 {
@@ -128,7 +138,7 @@ func (m *MultipartBuilder) Build() (body []byte, contentType string, err error) 
 	if m == nil {
 		return nil, "", fmt.Errorf("multipart: MultipartBuilder es nil")
 	}
-	boundary := m.boundary
+	boundary := sanitizeHeaderValue(m.boundary)
 	if boundary == "" {
 		boundary, err = GenerateWebKitBoundary()
 		if err != nil {
@@ -143,17 +153,18 @@ func (m *MultipartBuilder) Build() (body []byte, contentType string, err error) 
 		buf.WriteString(boundary)
 		buf.WriteString("\r\n")
 
+		ct := sanitizeHeaderValue(f.ContentType)
 		if f.Filename != "" {
 			fmt.Fprintf(buf, "Content-Disposition: form-data; name=%q; filename=%q\r\n", f.Name, f.Filename)
-			if f.ContentType != "" {
-				fmt.Fprintf(buf, "Content-Type: %s\r\n", f.ContentType)
+			if ct != "" {
+				fmt.Fprintf(buf, "Content-Type: %s\r\n", ct)
 			} else {
 				buf.WriteString("Content-Type: application/octet-stream\r\n")
 			}
 		} else {
 			fmt.Fprintf(buf, "Content-Disposition: form-data; name=%q\r\n", f.Name)
-			if f.ContentType != "" {
-				fmt.Fprintf(buf, "Content-Type: %s\r\n", f.ContentType)
+			if ct != "" {
+				fmt.Fprintf(buf, "Content-Type: %s\r\n", ct)
 			}
 		}
 

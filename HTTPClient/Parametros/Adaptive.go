@@ -33,36 +33,27 @@ import "time"
 // cola en el semáforo de workers.Pool, que es backpressure barato.
 
 const (
-	// MaxAdaptiveSessions es el techo de sesiones concurrentes. Con
-	// proxies residenciales, más de ~400 túneles simultáneos al mismo
-	// gateway suele provocar Bad Gateway / throttling del proveedor.
-	MaxAdaptiveSessions = 384
+	// MaxAdaptiveSessions es el techo de sesiones concurrentes por defecto.
+	// Suficiente para saturar gateways rápidos sin agotar puertos efímeros locales;
+	// el caller puede fijar Worker.MaxInFlight después si necesita otro valor.
+	MaxAdaptiveSessions = 512
 
 	// MinAdaptiveSessions evita pools microscópicos.
 	MinAdaptiveSessions = 4
 
-	// adaptiveSessionsDivisor: 1 sesión por cada N workers. Una sesión
-	// ejecuta jobs SECUENCIALES (sus requests son dependientes), así que
-	// no hace falta 1:1; 1:4 mantiene ~75% de workers en cola eficiente.
+	// adaptiveSessionsDivisor: 1 sesión por cada N workers.
 	adaptiveSessionsDivisor = 4
 
-	// adaptiveRatePerSession: req/s global ≈ 0.5 × sesiones. Con
-	// latencia de proxy de ~4-10s, las sesiones rara vez llegan a este
-	// techo; el limiter actúa como protección anti-QUOTA_EXCEEDED.
-	adaptiveRatePerSession = 0.5
-
-	adaptiveMinGlobalRate  = 10.0
-	adaptiveMaxGlobalRate  = 200.0
 	adaptivePrewarmMinPool = 32 // EnablePreWarm automático desde aquí
 )
 
 // TuneForWorkers devuelve una copia de cfg ajustada para ejecutar
-// `workers` jobs concurrentes. Si cfg es nil usa Default().
+// `workers` jobs concurrentes aprovechando al máximo la velocidad del proxy.
+// Si cfg es nil usa Default().
 //
-// Solo toca: Worker.PoolSize, Worker.MaxInFlight,
-// Worker.RateLimitGlobalPerSec/Burst, Worker.RateLimitPerHost/Burst
-// y Lifecycle.EnablePreWarm. Todo lo demás (timeouts, retry, proxy,
-// cookies) se respeta para que el caller los configure después.
+// No impone techos artificiales de RPS (RateLimitGlobalPerSec / RateLimitPerHost
+// permanecen en 0 salvo que el caller los haya fijado explícitamente) para que
+// AutoThrottle y la latencia real del proxy regulen el throughput máximo.
 func TuneForWorkers(cfg *Config, workers int) *Config {
 	if cfg == nil {
 		cfg = Default()
@@ -87,49 +78,8 @@ func TuneForWorkers(cfg *Config, workers int) *Config {
 	out.Worker.PoolSize = sessions
 
 	// --- Concurrencia real ---
-	// Una sesión ejecuta UN job a la vez (requests secuenciales), así
-	// que MaxInFlight ≈ PoolSize. El excedente de workers espera en el
-	// semáforo sin consumir sockets ni memoria.
 	if out.Worker.MaxInFlight <= 0 {
 		out.Worker.MaxInFlight = sessions
-	}
-
-	// --- Rate limit global (techo contra el proxy) ---
-	if out.Worker.RateLimitGlobalPerSec <= 0 {
-		g := float64(sessions) * adaptiveRatePerSession
-		if g < adaptiveMinGlobalRate {
-			g = adaptiveMinGlobalRate
-		}
-		if g > adaptiveMaxGlobalRate {
-			g = adaptiveMaxGlobalRate
-		}
-		out.Worker.RateLimitGlobalPerSec = g
-		if out.Worker.RateLimitGlobalBurst <= 0 {
-			// Burst ≈ mitad de las sesiones: permite arranque rápido
-			// sin habilitar ráfagas sostenidas sobre el proveedor.
-			burst := sessions / 2
-			if burst < 10 {
-				burst = 10
-			}
-			out.Worker.RateLimitGlobalBurst = burst
-		}
-	}
-
-	// --- Rate limit por host ---
-	// El flujo típico toca pocos hosts; el global ya manda, pero el
-	// per-host evita que UN solo host acapare todo el cupo global.
-	if out.Worker.RateLimitPerHost <= 0 || out.Worker.RateLimitPerHost == Default().Worker.RateLimitPerHost {
-		perHost := out.Worker.RateLimitGlobalPerSec / 2
-		if perHost < 5 {
-			perHost = 5
-		}
-		if perHost > 100 {
-			perHost = 100
-		}
-		out.Worker.RateLimitPerHost = perHost
-		if out.Worker.RateLimitBurst <= 0 {
-			out.Worker.RateLimitBurst = 10
-		}
 	}
 
 	// --- PreWarm: evita stampede de creación de sesiones en pools grandes ---

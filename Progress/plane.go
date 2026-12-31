@@ -15,18 +15,16 @@ import (
 type Plane struct {
 	paused     atomic.Bool
 	mu         sync.Mutex
-	cond       *sync.Cond
+	saveMu     sync.Mutex
 	pauseChan  chan struct{}
 	checkpoint *Tracker
 }
 
 // NewPlane crea una nueva instancia de Control Plane.
 func NewPlane(cp *Tracker) *Plane {
-	p := &Plane{
+	return &Plane{
 		checkpoint: cp,
 	}
-	p.cond = sync.NewCond(&p.mu)
-	return p
 }
 
 // IsPaused indica si el sistema se encuentra en estado de pausa.
@@ -54,7 +52,6 @@ func (p *Plane) Resume() {
 			close(p.pauseChan)
 			p.pauseChan = nil
 		}
-		p.cond.Broadcast()
 	}
 }
 
@@ -69,9 +66,17 @@ func (p *Plane) Save(
 		return "", fmt.Errorf("checkpoint tracker no configurado")
 	}
 
-	wasPaused := p.IsPaused()
+	p.saveMu.Lock()
+	defer p.saveMu.Unlock()
+
+	p.mu.Lock()
+	wasPaused := p.paused.Load()
 	if !wasPaused {
-		p.Pause()
+		p.paused.Store(true)
+		p.pauseChan = make(chan struct{})
+	}
+	p.mu.Unlock()
+	if !wasPaused {
 		defer p.Resume()
 	}
 
@@ -88,6 +93,9 @@ func (p *Plane) Save(
 func (p *Plane) WaitIfPaused(ctx context.Context) error {
 	if !p.IsPaused() {
 		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	p.mu.Lock()

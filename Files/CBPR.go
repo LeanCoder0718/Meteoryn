@@ -221,6 +221,16 @@ func LoadUniqueCombos(filePath string) (*ComboStats, []string, error) {
 
 	// Dividir el buffer completo en N chunks contiguos alineados a \n
 	totalBytes := len(data)
+	if totalBytes == 0 {
+		return &ComboStats{
+			Path:          filePath,
+			CountryCounts: make(map[Geo.CountryCode]int),
+			Duration:      time.Since(start),
+		}, nil, nil
+	}
+	if workers > totalBytes {
+		workers = totalBytes
+	}
 	chunkSize := totalBytes / workers
 
 	var wg sync.WaitGroup
@@ -239,7 +249,7 @@ func LoadUniqueCombos(filePath string) (*ComboStats, []string, error) {
 			}
 		}
 
-		if w > 0 {
+		if w > 0 && startIdx > 0 {
 			for startIdx < totalBytes && data[startIdx-1] != '\n' {
 				startIdx++
 			}

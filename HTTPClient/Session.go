@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net/http"
@@ -74,19 +75,30 @@ type sessionParams struct {
 	debugJSONSet  bool
 	geoEnabled    bool
 	geoProvider   Geo.ProxyProviderConfig
+	proxyErr      error
 }
 
 // WithProxyEntry fija un proxy estático.
 func WithProxyEntry(e Entry) SessionOption {
-	return func(p *sessionParams) { p.proxyEntry = &e }
+	return func(p *sessionParams) {
+		p.proxyEntry = &e
+		p.proxyErr = nil
+	}
 }
 
 // WithProxyRaw parsea y fija un proxy desde formato clásico o URL.
 func WithProxyRaw(raw string) SessionOption {
 	return func(p *sessionParams) {
-		if e, ok := parseEntry(strings.TrimSpace(raw)); ok {
-			p.proxyEntry = &e
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
 		}
+		if e, ok := parseEntry(trimmed); ok {
+			p.proxyEntry = &e
+			p.proxyErr = nil
+			return
+		}
+		p.proxyErr = fmt.Errorf("%w: %q", ErrInvalidProxy, raw)
 	}
 }
 
@@ -258,6 +270,7 @@ type Session struct {
 	mu         sync.Mutex // protege client/transport/proxy/lease/builder en rebuilds
 	client     *http.Client
 	transport  *http.Transport
+	tlsCache   tls.ClientSessionCache
 	proxy      *Entry
 	proxyLease *ProxyLease
 	stickyID   string
@@ -301,11 +314,15 @@ func NewSession(cfg *parametros.Config, opts ...SessionOption) (*Session, error)
 	for _, opt := range opts {
 		opt(&params)
 	}
+	if params.proxyErr != nil {
+		return nil, params.proxyErr
+	}
 
 	s := &Session{
 		cfg:           cfg,
 		stickyID:      params.stickyID,
 		mode:          params.mode,
+		tlsCache:      tls.NewLRUClientSessionCache(32),
 		rateLimiter:   params.rateLimiter,
 		globalLimiter: params.globalLimiter,
 		cb:            params.cb,
@@ -390,8 +407,10 @@ func NewSession(cfg *parametros.Config, opts ...SessionOption) (*Session, error)
 			return nil, fmt.Errorf("session: adquiriendo proxy inicial: %w", err)
 		}
 		s.proxyLease = lease
-		e := lease.Entry
-		s.proxy = &e
+		if lease != nil {
+			e := lease.Entry
+			s.proxy = &e
+		}
 	}
 
 	if err := s.buildClient(); err != nil {
@@ -505,7 +524,7 @@ func (s *Session) ResetStickyID() error {
 func (s *Session) buildClient() error {
 	eff := s.effectiveProxy()
 
-	client, transport, err := newHTTPClient(s.cfg, eff, s.jar, s.mode)
+	client, transport, err := newHTTPClient(s.cfg, eff, s.jar, s.mode, s.tlsCache)
 	if err != nil {
 		return err
 	}
@@ -539,16 +558,20 @@ func (s *Session) RotateProxy(ctx context.Context) error {
 	if s.proxySrc != nil {
 		lease, err := s.proxySrc(ctx)
 		if err != nil {
+			s.proxy = nil
 			return fmt.Errorf("session: rotando proxy: %w", err)
 		}
 		s.proxyLease = lease
 		if lease != nil {
 			e := lease.Entry
 			s.proxy = &e
+		} else {
+			s.proxy = nil
 		}
 	}
 
 	s.stickyID = NewStickyID()
+	s.tlsCache = tls.NewLRUClientSessionCache(32)
 	return s.buildClient()
 }
 
@@ -569,6 +592,7 @@ func (s *Session) RebuildIdentity() error {
 	}
 	s.jar.Clear()
 	s.stickyID = NewStickyID()
+	s.tlsCache = tls.NewLRUClientSessionCache(32)
 	return s.buildClient()
 }
 
@@ -812,6 +836,9 @@ func (s *Session) doOnce(ctx context.Context, spec *Spec, attempt int) (*Result,
 
 	// Leer body con límite.
 	limit := s.cfg.Transport.MaxResponseBodyBytes
+	if spec.MaxResponseBytes > 0 {
+		limit = spec.MaxResponseBytes
+	}
 	if limit <= 0 {
 		limit = 4 * 1024 * 1024
 	}

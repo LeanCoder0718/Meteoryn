@@ -67,11 +67,21 @@ func (w *hostLatencyWindow) snapshot() []int64 {
 	return out
 }
 
-// LatencyTracker es thread-safe.
+const (
+	latencyShards     = 64
+	latencyShardLimit = latencyHostLimit / latencyShards // por shard (~2048 total)
+)
+
+type latencyShard struct {
+	mu        sync.Mutex
+	perHost   map[string]*hostLatencyWindow
+	lastPrune time.Time
+}
+
+// LatencyTracker es thread-safe y sharded (64 particiones).
 type LatencyTracker struct {
-	mu      sync.Mutex
-	perHost map[string]*hostLatencyWindow
-	window  int
+	window int
+	shards [latencyShards]latencyShard
 }
 
 // NewLatencyTracker crea un tracker con ventana de `window` muestras
@@ -80,10 +90,13 @@ func NewLatencyTracker(window int) *LatencyTracker {
 	if window <= 0 {
 		window = defaultLatencyWindow
 	}
-	return &LatencyTracker{
-		perHost: make(map[string]*hostLatencyWindow),
-		window:  window,
+	t := &LatencyTracker{
+		window: window,
 	}
+	for i := range t.shards {
+		t.shards[i].perHost = make(map[string]*hostLatencyWindow)
+	}
+	return t
 }
 
 // Record añade una latencia (cualquier intento, éxito o error de
@@ -92,17 +105,18 @@ func (t *LatencyTracker) Record(host string, d time.Duration) {
 	if t == nil || host == "" {
 		return
 	}
-	t.mu.Lock()
-	w := t.perHost[host]
+	sh := &t.shards[hostShardIdx(host)]
+	sh.mu.Lock()
+	w := sh.perHost[host]
 	if w == nil {
 		w = &hostLatencyWindow{samples: make([]int64, t.window)}
 		w.lastSeen.Store(time.Now().UnixNano())
-		t.perHost[host] = w
+		sh.perHost[host] = w
 	}
-	if len(t.perHost) > latencyHostLimit {
-		t.pruneLocked()
+	if len(sh.perHost) > latencyShardLimit {
+		t.pruneShardLocked(sh)
 	}
-	t.mu.Unlock()
+	sh.mu.Unlock()
 	ms := d.Milliseconds()
 	if ms < 0 {
 		ms = 0
@@ -110,15 +124,23 @@ func (t *LatencyTracker) Record(host string, d time.Duration) {
 	w.add(ms)
 }
 
-// pruneLocked elimina ventanas sin actividad reciente. Solo corre
-// cuando el mapa supera latencyHostLimit, así que el coste O(n) es
-// raro y acotado. Caller debe tener t.mu adquirido.
-func (t *LatencyTracker) pruneLocked() {
-	cutoff := time.Now().Add(-latencyHostIdleTTL).UnixNano()
-	for h, w := range t.perHost {
+// pruneShardLocked elimina ventanas sin actividad reciente.
+// Caller debe tener sh.mu adquirido.
+func (t *LatencyTracker) pruneShardLocked(sh *latencyShard) {
+	now := time.Now()
+	if !sh.lastPrune.IsZero() && now.Sub(sh.lastPrune) < 30*time.Second {
+		return
+	}
+	cutoff := now.Add(-latencyHostIdleTTL).UnixNano()
+	for h, w := range sh.perHost {
 		if w != nil && w.lastSeen.Load() < cutoff {
-			delete(t.perHost, h)
+			delete(sh.perHost, h)
 		}
+	}
+	if len(sh.perHost) > latencyShardLimit {
+		sh.lastPrune = now
+	} else {
+		sh.lastPrune = time.Time{}
 	}
 }
 
@@ -127,9 +149,10 @@ func (t *LatencyTracker) Percentiles(host string) LatencyPercentiles {
 	if t == nil {
 		return LatencyPercentiles{}
 	}
-	t.mu.Lock()
-	w := t.perHost[host]
-	t.mu.Unlock()
+	sh := &t.shards[hostShardIdx(host)]
+	sh.mu.Lock()
+	w := sh.perHost[host]
+	sh.mu.Unlock()
 	if w == nil {
 		return LatencyPercentiles{}
 	}
@@ -157,11 +180,14 @@ func (t *LatencyTracker) Hosts() []string {
 	if t == nil {
 		return nil
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	out := make([]string, 0, len(t.perHost))
-	for h := range t.perHost {
-		out = append(out, h)
+	var out []string
+	for i := range t.shards {
+		sh := &t.shards[i]
+		sh.mu.Lock()
+		for h := range sh.perHost {
+			out = append(out, h)
+		}
+		sh.mu.Unlock()
 	}
 	return out
 }

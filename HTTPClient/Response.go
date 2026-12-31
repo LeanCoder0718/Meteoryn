@@ -33,9 +33,10 @@ type Response struct {
 	Duration      time.Duration
 	Err           error
 
-	poolBuf      *bytes.Buffer
-	processOnce  sync.Once
-	decompressed bool
+	poolBuf       *bytes.Buffer
+	processOnce   sync.Once
+	decompressed  bool
+	decompressErr error
 }
 
 func newResponseFromHTTP(resp *http.Response, req *http.Request, body []byte, truncated bool, elapsed time.Duration, maxBody int64) *Response {
@@ -213,14 +214,16 @@ func (r *Response) RetryAfter() time.Duration {
 // DecompressIfNeeded descomprime gzip/deflate si el transporte no lo hizo.
 // Brotli no se soporta porque solo se permiten dependencias stdlib.
 func (r *Response) DecompressIfNeeded() error {
-	if r == nil || len(r.BodyBytes) == 0 || r.decompressed {
+	if r == nil {
 		return nil
 	}
-	var onceErr error
 	r.processOnce.Do(func() {
-		onceErr = r.decompress()
+		if len(r.BodyBytes) == 0 {
+			return
+		}
+		r.decompressErr = r.decompress()
 	})
-	return onceErr
+	return r.decompressErr
 }
 
 func (r *Response) decompress() error {
@@ -317,13 +320,11 @@ func (r *Response) GetURLRedirect() string {
 		return r.FinalURL
 	}
 	location := r.HeaderValue("Location")
-	if location != "" && strings.HasPrefix(location, "/") {
-		base := r.FinalURL
-		if base == "" {
-			return location
-		}
-		if parsed, err := url.Parse(base); err == nil {
-			return parsed.Scheme + "://" + parsed.Host + location
+	if location != "" && r.FinalURL != "" {
+		if base, err := url.Parse(r.FinalURL); err == nil {
+			if ref, err := url.Parse(location); err == nil {
+				return base.ResolveReference(ref).String()
+			}
 		}
 	}
 	return location
@@ -367,13 +368,13 @@ func (r *Result) PreserveBodyForError() {
 	if r == nil {
 		return
 	}
-	if r.Response != nil {
-		r.Response.PreserveBodyForError()
-	}
 	if len(r.Body) > 0 {
 		safe := make([]byte, len(r.Body))
 		copy(safe, r.Body)
 		r.Body = safe
+	}
+	if r.Response != nil {
+		r.Response.PreserveBodyForError()
 	}
 	r.BodyBytes = len(r.Body)
 }

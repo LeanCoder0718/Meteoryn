@@ -363,7 +363,9 @@ func (p *WorkerPool) RemoveWorkers(delta int) int {
 	}
 
 	p.numWorkers.Add(-actualDelta)
-	p.scaleDown.Add(actualDelta)
+	if p.started.Load() {
+		p.scaleDown.Add(actualDelta)
+	}
 	return int(p.numWorkers.Load())
 }
 

@@ -59,7 +59,7 @@ func (e *ProxyAssignmentEngine) Assign(country CountryCode) (string, error) {
 	}
 
 	// 1. Selección Round-Robin atómica
-	idx := int(e.rrIndex.Add(1)-1) % n
+	idx := int((e.rrIndex.Add(1) - 1) % uint64(n))
 	baseProxy := e.baseProxies[idx]
 
 	// 2. Transformar según el país (si country == Unknown se genera proxy general)
