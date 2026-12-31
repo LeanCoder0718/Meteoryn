@@ -33,3 +33,17 @@ func TestLoadUniqueCombos_SmallAndEmptyFiles(t *testing.T) {
 		t.Fatalf("unexpected tiny combos: stats=%+v combos=%+v", stats, combos)
 	}
 }
+
+func TestFastCountNonEmptyLines(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "combos.txt")
+	if err := os.WriteFile(p, []byte("a:1\r\n\r\n   \t\nb:2\nc:3"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	n, err := FastCountNonEmptyLines(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 3 {
+		t.Fatalf("FastCountNonEmptyLines = %d, want 3", n)
+	}
+}

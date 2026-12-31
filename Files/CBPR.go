@@ -53,6 +53,48 @@ func FastCountLines(filePath string) (int64, error) {
 	return count, nil
 }
 
+// FastCountNonEmptyLines cuenta únicamente las líneas no vacías (descartando líneas con solo espacios/tabs/\r/\n),
+// coincidiendo exactamente con el conteo real de líneas procesadas por Progress.FileReader.
+func FastCountNonEmptyLines(filePath string) (int64, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+
+	buf := make([]byte, 1024*1024)
+	var count int64
+	hasContent := false
+
+	for {
+		n, rerr := file.Read(buf)
+		if n > 0 {
+			for _, b := range buf[:n] {
+				if b == '\n' {
+					if hasContent {
+						count++
+						hasContent = false
+					}
+					continue
+				}
+				if !hasContent && b != ' ' && b != '\t' && b != '\r' && b != '\v' && b != '\f' {
+					hasContent = true
+				}
+			}
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				break
+			}
+			return count, rerr
+		}
+	}
+	if hasContent {
+		count++
+	}
+	return count, nil
+}
+
 // SampleCountryDetection realiza un muestreo ultra rÃ¡pido sin cargar el archivo a RAM
 // para detectar la distribuciÃ³n de paÃ­ses del combo. La lectura y clasificaciÃ³n
 // delegan Ã­ntegramente en Geo.CountryDetector.SampleCountries.

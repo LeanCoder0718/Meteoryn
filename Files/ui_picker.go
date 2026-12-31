@@ -212,7 +212,7 @@ func UIStart() (comboPath string, proxyList []string, threads int, proxyType str
 		}
 		fmt.Println(cfg.Accent("  Invalid combo file path. Try again."))
 	}
-	lines, _ := FastCountLines(comboPath)
+	lines, _ := FastCountNonEmptyLines(comboPath)
 	fmt.Println(cfg.Success(fmt.Sprintf("  ✓ Loaded combo path: %s (%s lines)", comboPath, formatCompactCount(lines))))
 
 	// Paso 3: Proxy & Geo-Routing
