@@ -1,17 +1,17 @@
 package parametros
 
 import (
-	retry "RABBIT/HTTPClient/Retry"
+	retry "github.com/LeanCoder0718/Meteoryn/HTTPClient/Retry"
 	"fmt"
 	"time"
 )
 
-// ProxyMode define cómo el proveedor asigna IP de salida.
+// ProxyMode define cÃ³mo el proveedor asigna IP de salida.
 type ProxyMode int
 
 const (
-	// ModeRotating: cada nueva conexión TCP puede traer IP distinta.
-	// Típico de gateways "rotating residential" sin sticky.
+	// ModeRotating: cada nueva conexiÃ³n TCP puede traer IP distinta.
+	// TÃ­pico de gateways "rotating residential" sin sticky.
 	ModeRotating ProxyMode = iota
 	// ModeSticky: se inyecta session-id en el username; el proveedor
 	// pinnea la misma IP de salida mientras el id no cambie (TTL vendor).
@@ -27,20 +27,20 @@ type ProxyConfig struct {
 	AffinityMaxConnsPerHost int
 }
 
-// ConnectionMode define cómo la sesión obtiene sus conexiones TCP/TLS.
+// ConnectionMode define cÃ³mo la sesiÃ³n obtiene sus conexiones TCP/TLS.
 type ConnectionMode int
 
 const (
-	// ConnReuse mantiene keep-alive: las peticiones de la sesión
+	// ConnReuse mantiene keep-alive: las peticiones de la sesiÃ³n
 	// reutilizan conexiones del pool del transporte (default).
 	ConnReuse ConnectionMode = iota
-	// ConnFresh fuerza una conexión TCP+TLS completamente nueva por
-	// petición (DisableKeepAlives). Útil para proxies rotativos donde
+	// ConnFresh fuerza una conexiÃ³n TCP+TLS completamente nueva por
+	// peticiÃ³n (DisableKeepAlives). Ãštil para proxies rotativos donde
 	// cada request debe salir por una IP distinta.
 	ConnFresh
 )
 
-// HTTPVersion identifica formalmente la versión del protocolo resuelta.
+// HTTPVersion identifica formalmente la versiÃ³n del protocolo resuelta.
 type HTTPVersion string
 
 const (
@@ -59,8 +59,8 @@ const (
 	ProtocolAuto        Protocol = "auto"
 )
 
-// HTTPConfig centraliza la configuración de versiones y capacidades HTTP (HTTP/1.1, HTTP/2, HTTP/3).
-// Por diseño arquitectónico:
+// HTTPConfig centraliza la configuraciÃ³n de versiones y capacidades HTTP (HTTP/1.1, HTTP/2, HTTP/3).
+// Por diseÃ±o arquitectÃ³nico:
 //   - EnableHTTP2=false, EnableHTTP3=false -> HTTP/1.1 (Comportamiento predeterminado)
 //   - EnableHTTP2=true,  EnableHTTP3=false -> HTTP/2
 //   - EnableHTTP3=true -> NO soportado: net/http stdlib no implementa QUIC;
@@ -73,11 +73,11 @@ type HTTPConfig struct {
 	EnableHTTP3 bool `json:"enable_http3" yaml:"enable_http3"`
 }
 
-// ResolveHTTPVersion es la ÚNICA fuente de verdad para resolver la versión de protocolo HTTP
-// a partir de la configuración provista. Evita condicionales dispersos por el código.
+// ResolveHTTPVersion es la ÃšNICA fuente de verdad para resolver la versiÃ³n de protocolo HTTP
+// a partir de la configuraciÃ³n provista. Evita condicionales dispersos por el cÃ³digo.
 func ResolveHTTPVersion(cfg HTTPConfig) (HTTPVersion, Protocol, error) {
 	if cfg.EnableHTTP3 && cfg.EnableHTTP2 {
-		// Protocol Racing: intenta QUIC/UDP (HTTP/3) y conmuta a HTTP/2 sobre TLS ALPN si UDP no está disponible
+		// Protocol Racing: intenta QUIC/UDP (HTTP/3) y conmuta a HTTP/2 sobre TLS ALPN si UDP no estÃ¡ disponible
 		return HTTPVersion3, ProtocolHTTP3Racing, nil
 	}
 	if cfg.EnableHTTP3 {
@@ -106,13 +106,13 @@ type CookieConfig struct {
 	RejectPublicSuffixes bool
 	MaxCookiesPerDomain  int
 	// DisableHostOnly, si es true, comparte cookies sin 'Domain' con
-	// todos los subdominios. ADVERTENCIA (hallazgo de auditoría): esto
+	// todos los subdominios. ADVERTENCIA (hallazgo de auditorÃ­a): esto
 	// REINTRODUCE la vulnerabilidad de fuga de cookies entre subdominios
-	// que Jar.go corrigió explícitamente. Úsalo solo si conoces el
+	// que Jar.go corrigiÃ³ explÃ­citamente. Ãšsalo solo si conoces el
 	// trade-off; por eso el default es false.
 	DisableHostOnly bool
 	// ShareCookiesAcrossSubdomains controla el scope host-only.
-	// false (RFC segura): una cookie sin Domain solo se envía al host exacto.
+	// false (RFC segura): una cookie sin Domain solo se envÃ­a al host exacto.
 	// true (legacy eTLD+1): permite compartirla entre subdominios del mismo eTLD+1.
 	ShareCookiesAcrossSubdomains bool
 }
@@ -120,7 +120,7 @@ type CookieConfig struct {
 type TransportConfig struct {
 	TLSVersion             TLSVersion     // TLSAuto (default), TLS12 o TLS13
 	ConnectionMode         ConnectionMode // ConnReuse (default) o ConnFresh
-	InsecureSkipVerify     bool           // false por defecto: valida certificados TLS contra CAs raíz
+	InsecureSkipVerify     bool           // false por defecto: valida certificados TLS contra CAs raÃ­z
 	MaxResponseBodyBytes   int64
 	RequestTimeout         time.Duration
 	DialTimeout            time.Duration
@@ -134,8 +134,8 @@ type TransportConfig struct {
 	WriteBufferSize        int
 	ReadBufferSize         int
 	MaxResponseHeaderBytes int64
-	// TLSHandshakeTimeout acota el handshake TLS por conexión.
-	// 0 = 10s (default en Default()); negativo = inválido.
+	// TLSHandshakeTimeout acota el handshake TLS por conexiÃ³n.
+	// 0 = 10s (default en Default()); negativo = invÃ¡lido.
 	TLSHandshakeTimeout time.Duration
 }
 
@@ -159,33 +159,33 @@ type WorkerConfig struct {
 	MaxInFlight           int // 0 = auto (PoolSize*4 en workers.Pool)
 
 	// CircuitBreakerFailures: fallos consecutivos (transporte o 5xx)
-	// por host antes de abrir el circuito y fallar rápido durante
+	// por host antes de abrir el circuito y fallar rÃ¡pido durante
 	// CircuitBreakerCooldown. 0 = desactivado. Solo workers.Pool lo
 	// comparte entre sesiones; una Session suelta sin breaker no
 	// registra nada.
 	CircuitBreakerFailures int
 	CircuitBreakerCooldown time.Duration
 
-	// AutoThrottle: workers.Pool reduce dinámicamente MaxInFlight
+	// AutoThrottle: workers.Pool reduce dinÃ¡micamente MaxInFlight
 	// cuando la tasa de errores recientes supera un umbral y la
 	// recupera cuando mejora. Evita martillar un proxy moribundo.
 	AutoThrottle bool
 }
 
 type LifecycleConfig struct {
-	MaxRequestsPerSession uint64        // Peticiones máximas por sesión (ej. 30)
-	MaxSessionAge         time.Duration // Edad máxima por sesión (ej. 3m)
+	MaxRequestsPerSession uint64        // Peticiones mÃ¡ximas por sesiÃ³n (ej. 30)
+	MaxSessionAge         time.Duration // Edad mÃ¡xima por sesiÃ³n (ej. 3m)
 	MaxConsecutiveErrors  uint32        // Errores consecutivos tolerados antes de rotar (ej. 2)
-	EnablePreWarm         bool          // Pre-calentar sesión de reemplazo en background
-	AutoResetOnRelease    bool          // Limpia cookies y estado entre combos al liberar la sesión
+	EnablePreWarm         bool          // Pre-calentar sesiÃ³n de reemplazo en background
+	AutoResetOnRelease    bool          // Limpia cookies y estado entre combos al liberar la sesiÃ³n
 	RotateIdentityOnReset bool          // Rota fingerprint/dispositivo en cada reset de combo
 }
 
-// TLSVersion define la versión de TLS forzada o permitida en la conexión.
+// TLSVersion define la versiÃ³n de TLS forzada o permitida en la conexiÃ³n.
 type TLSVersion string
 
 const (
-	// TLSAuto negocia TLS 1.3 / 1.2 automáticamente según el perfil del cliente y el servidor (Default de Universal).
+	// TLSAuto negocia TLS 1.3 / 1.2 automÃ¡ticamente segÃºn el perfil del cliente y el servidor (Default de Universal).
 	TLSAuto TLSVersion = "auto"
 
 	// TLS12 fuerza el uso estricto y exclusivo de TLS 1.2 (0x0303), desactivando TLS 1.3.
@@ -210,7 +210,7 @@ func Default() *Config {
 		},
 		Retry: retry.RetryConfig{
 			MaxRetries:   1,
-			MaxAttempts:  2, // 1 intento inicial + 1 reintento: evita multiplicar tráfico por proxy
+			MaxAttempts:  2, // 1 intento inicial + 1 reintento: evita multiplicar trÃ¡fico por proxy
 			WaitMin:      150 * time.Millisecond,
 			WaitMax:      2 * time.Second,
 			JitterFactor: 0.2,
@@ -262,8 +262,8 @@ func Default() *Config {
 	}
 }
 
-// DefaultProtocolRacing retorna una configuración con HTTP/3 y fallback a HTTP/2.
-// DEPRECATED: net/http stdlib no soporta QUIC — la config resultante
+// DefaultProtocolRacing retorna una configuraciÃ³n con HTTP/3 y fallback a HTTP/2.
+// DEPRECATED: net/http stdlib no soporta QUIC â€” la config resultante
 // falla Config.Validate(). Conservada solo por compatibilidad de API.
 func DefaultProtocolRacing() *Config {
 	cfg := Default()
@@ -279,14 +279,14 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config: config es nil")
 	}
 	if c.HTTP.EnableHTTP3 {
-		// net/http stdlib no implementa QUIC/HTTP3: la config sería
+		// net/http stdlib no implementa QUIC/HTTP3: la config serÃ­a
 		// mentira silenciosa. Fail fast en vez de degradar.
 		return fmt.Errorf("config: HTTP.EnableHTTP3 no soportado (stdlib sin QUIC); usa EnableHTTP2 o HTTP/1.1: %w", ErrInvalidConfig)
 	}
 	switch c.Transport.TLSVersion {
 	case "", TLSAuto, TLS12, TLS13:
 	default:
-		return fmt.Errorf("config: Transport.TLSVersion inválido %q", c.Transport.TLSVersion)
+		return fmt.Errorf("config: Transport.TLSVersion invÃ¡lido %q", c.Transport.TLSVersion)
 	}
 	if c.Worker.PoolSize <= 0 {
 		return fmt.Errorf("config: Worker.PoolSize debe ser > 0, got %d", c.Worker.PoolSize)

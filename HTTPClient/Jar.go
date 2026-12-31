@@ -8,13 +8,13 @@ import (
 	"sync"
 	"time"
 
-	parametros "RABBIT/HTTPClient/Parametros"
+	parametros "github.com/LeanCoder0718/Meteoryn/HTTPClient/Parametros"
 
 	"golang.org/x/net/publicsuffix"
 )
 
-// Jar almacena cookies con semántica configurable:
-//   - Domain explícito válido: comparte entre el dominio y sus subdominios.
+// Jar almacena cookies con semÃ¡ntica configurable:
+//   - Domain explÃ­cito vÃ¡lido: comparte entre el dominio y sus subdominios.
 //   - Cookie sin Domain: host-only por defecto (RFC 6265).
 //   - CookieConfig.ShareCookiesAcrossSubdomains=true habilita el modo legacy
 //     que agrupa host-only cookies por eTLD+1.

@@ -1,11 +1,11 @@
-﻿package httpclient
+package httpclient
 
 import (
 	"context"
 	"testing"
 
-	Geo "RABBIT/HTTPClient/Geo"
-	parametros "RABBIT/HTTPClient/Parametros"
+	Geo "github.com/LeanCoder0718/Meteoryn/HTTPClient/Geo"
+	parametros "github.com/LeanCoder0718/Meteoryn/HTTPClient/Parametros"
 )
 
 func TestSession_GeoRouting_RewritesProxyCountry(t *testing.T) {

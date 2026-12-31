@@ -1,24 +1,24 @@
 // Example: Progress + HTTPClient + GeoRouting en una sola corrida.
 //
-// Procesa un archivo de combos línea a línea con N workers. Por cada
-// línea:
+// Procesa un archivo de combos lÃ­nea a lÃ­nea con N workers. Por cada
+// lÃ­nea:
 //
-//  1. Progress detecta el país de la línea (Geo.CountryDetector, cacheado
+//  1. Progress detecta el paÃ­s de la lÃ­nea (Geo.CountryDetector, cacheado
 //     en Line.Country) y lo inyecta en el ctx (WithCountryContext).
 //  2. workers.Pool cede una Session (transporte + jar + proxy sticky).
-//  3. Session.Do lee el país del ctx y reescribe el tag -country-XX del
+//  3. Session.Do lee el paÃ­s del ctx y reescribe el tag -country-XX del
 //     username del proxy antes de cada intento (WithGeoRouting).
-//  4. La línea se reintenta en caliente con backoff si falla
+//  4. La lÃ­nea se reintenta en caliente con backoff si falla
 //     (WithInlineRetries) sin esperar a la siguiente ronda.
 //
-// Configuración por variables de entorno:
+// ConfiguraciÃ³n por variables de entorno:
 //
-//	METEORYN_COMBO   → archivo de combos (requerido)
-//	METEORYN_PROXY   → proxy host:port:user:pass o URL (vacío = directo)
-//	METEORYN_GEO     → "true"/"false": interruptor maestro del geo-routing
-//	METEORYN_WORKERS → workers concurrentes (default 100)
-//	METEORYN_TARGET  → URL destino (default https://api.ipify.org?format=json)
-//	METEORYN_OUT     → archivo de salida con IP de salida por línea (opcional)
+//	METEORYN_COMBO   â†’ archivo de combos (requerido)
+//	METEORYN_PROXY   â†’ proxy host:port:user:pass o URL (vacÃ­o = directo)
+//	METEORYN_GEO     â†’ "true"/"false": interruptor maestro del geo-routing
+//	METEORYN_WORKERS â†’ workers concurrentes (default 100)
+//	METEORYN_TARGET  â†’ URL destino (default https://api.ipify.org?format=json)
+//	METEORYN_OUT     â†’ archivo de salida con IP de salida por lÃ­nea (opcional)
 //
 // Uso:
 //
@@ -36,11 +36,11 @@ import (
 	"sync"
 	"time"
 
-	httpclient "RABBIT/HTTPClient"
-	Geo "RABBIT/HTTPClient/Geo"
-	parametros "RABBIT/HTTPClient/Parametros"
-	workers "RABBIT/HTTPClient/Workers"
-	"RABBIT/Progress"
+	httpclient "github.com/LeanCoder0718/Meteoryn/HTTPClient"
+	Geo "github.com/LeanCoder0718/Meteoryn/HTTPClient/Geo"
+	parametros "github.com/LeanCoder0718/Meteoryn/HTTPClient/Parametros"
+	workers "github.com/LeanCoder0718/Meteoryn/HTTPClient/Workers"
+	"github.com/LeanCoder0718/Meteoryn/Progress"
 )
 
 func main() {
@@ -54,27 +54,27 @@ func main() {
 	target := envStr("METEORYN_TARGET", "https://api.ipify.org?format=json")
 	proxy := os.Getenv("METEORYN_PROXY")
 
-	// Interruptor maestro: el USUARIO decide si el geo-routing está activo.
-	// false = proxies tal cual ("proxies directos", como la Opción 4 de GeoRoute).
+	// Interruptor maestro: el USUARIO decide si el geo-routing estÃ¡ activo.
+	// false = proxies tal cual ("proxies directos", como la OpciÃ³n 4 de GeoRoute).
 	geoEnabled := envBool("METEORYN_GEO", false)
 	Geo.ActiveApplyGeo = geoEnabled
 
 	// ---- Config del stack HTTP ----
 	cfg := parametros.TuneForWorkers(parametros.Default(), totalWorkers)
-	cfg.Retry.BodyMatch = []string{"not available in your country", "no está disponible en tu país"}
+	cfg.Retry.BodyMatch = []string{"not available in your country", "no estÃ¡ disponible en tu paÃ­s"}
 	cfg.Retry.BodyMatchIgnoreCase = true
 
-	// ---- Opciones de sesión ----
+	// ---- Opciones de sesiÃ³n ----
 	var sessionOpts []httpclient.SessionOption
 	if proxy != "" {
 		sessionOpts = append(sessionOpts,
 			httpclient.WithProxyRaw(proxy),
-			httpclient.WithGeoRouting(geoEnabled), // geo por línea dentro de la sesión
+			httpclient.WithGeoRouting(geoEnabled), // geo por lÃ­nea dentro de la sesiÃ³n
 		)
 		cfg.Proxy.Mode = parametros.ModeSticky
 		cfg.Proxy.StickySessionLength = 6
 	} else {
-		fmt.Println("AVISO: sin METEORYN_PROXY → conexión directa (geo-routing no aplica)")
+		fmt.Println("AVISO: sin METEORYN_PROXY â†’ conexiÃ³n directa (geo-routing no aplica)")
 	}
 	sessionOpts = append(sessionOpts, httpclient.WithIdentityPool(httpclient.NewIdentityPool()))
 
@@ -86,7 +86,7 @@ func main() {
 	}
 	defer pool.Close()
 
-	// ---- Salida opcional: una línea por combo con su IP de salida ----
+	// ---- Salida opcional: una lÃ­nea por combo con su IP de salida ----
 	var outFile *os.File
 	if outPath := os.Getenv("METEORYN_OUT"); outPath != "" {
 		outFile, err = os.Create(outPath)
@@ -105,8 +105,8 @@ func main() {
 	start := time.Now()
 	stats, err := progress.ProcessCtx(ctx, comboFile,
 		func(ctx context.Context, line *progress.Line) ([]byte, error) {
-			// ctx YA trae el país de la línea (WithCountryContext).
-			// pool.Run cede una sesión y ejecuta el request con ESE ctx:
+			// ctx YA trae el paÃ­s de la lÃ­nea (WithCountryContext).
+			// pool.Run cede una sesiÃ³n y ejecuta el request con ESE ctx:
 			// Session.Do reescribe el -country-XX del proxy si hace falta.
 			res, err := pool.Run(ctx, func(ctx context.Context, s *httpclient.Session) (*httpclient.Result, error) {
 				return s.Do(ctx, httpclient.Spec{
@@ -143,14 +143,14 @@ func main() {
 			return body, nil
 		},
 		progress.WithWorkers(totalWorkers),          // N workers exactos
-		progress.WithCountryContext(),               // país de cada línea → ctx
-		progress.WithInlineRetries(2),               // reintento en caliente acotado para no gastar proxy de más
+		progress.WithCountryContext(),               // paÃ­s de cada lÃ­nea â†’ ctx
+		progress.WithInlineRetries(2),               // reintento en caliente acotado para no gastar proxy de mÃ¡s
 		progress.WithInlineRetryBackoff(150*time.Millisecond, 5*time.Second),
 		progress.WithMaxRetries(0),                  // sin ronda extra redundante sobre el mismo archivo
 		progress.WithRetryClassifier(func(err error) bool {
 			return err != nil // TODO error reintentable en caliente
 		}),
-		progress.WithRateLimit(0),                   // 0 = sin límite (sube RPS si quieres)
+		progress.WithRateLimit(0),                   // 0 = sin lÃ­mite (sube RPS si quieres)
 		progress.WithKeyboard(false),
 	)
 
@@ -159,15 +159,15 @@ func main() {
 		fmt.Printf("\nError ejecutando pipeline: %v\n", err)
 	}
 	fmt.Printf("\n========== RESULTADO ==========\n")
-	fmt.Printf("Duración:      %s\n", elapsed.Round(time.Millisecond))
-	fmt.Printf("Líneas:        %d\n", stats.TotalLines)
-	fmt.Printf("Éxitos:        %d\n", stats.SuccessLines)
+	fmt.Printf("DuraciÃ³n:      %s\n", elapsed.Round(time.Millisecond))
+	fmt.Printf("LÃ­neas:        %d\n", stats.TotalLines)
+	fmt.Printf("Ã‰xitos:        %d\n", stats.SuccessLines)
 	fmt.Printf("Fallos:        %d\n", stats.FailedLines)
 	if stats.TotalLines > 0 {
-		fmt.Printf("LPS:           %.0f líneas/s\n", float64(stats.TotalLines)/elapsed.Seconds())
+		fmt.Printf("LPS:           %.0f lÃ­neas/s\n", float64(stats.TotalLines)/elapsed.Seconds())
 	}
 	if geoEnabled {
-		fmt.Println("Geo-routing:   ACTIVO (country del combo → proxy por línea)")
+		fmt.Println("Geo-routing:   ACTIVO (country del combo â†’ proxy por lÃ­nea)")
 	}
 
 	m := pool.GetDetailedMetrics()

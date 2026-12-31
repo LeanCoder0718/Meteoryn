@@ -7,15 +7,15 @@ import (
 	"sync"
 	"time"
 
-	parametros "RABBIT/HTTPClient/Parametros"
+	parametros "github.com/LeanCoder0718/Meteoryn/HTTPClient/Parametros"
 )
 
 // ============================================================
-// RATE LIMITER — TOKEN BUCKET POR HOST
+// RATE LIMITER â€” TOKEN BUCKET POR HOST
 // ============================================================
 //
 // HostRateLimiter limita la tasa de peticiones por host destino usando
-// un token bucket por clave (host[:port] en minúsculas). Es thread-safe
+// un token bucket por clave (host[:port] en minÃºsculas). Es thread-safe
 // y no requiere dependencias externas.
 //
 // ratePerSec <= 0 desactiva el limiter (Wait retorna nil siempre).
@@ -50,7 +50,7 @@ type HostRateLimiter struct {
 }
 
 // NewHostRateLimiter crea un limiter por host. ratePerSec es la tasa
-// sostenida en peticiones/segundo; burst es el máximo de ráfaga.
+// sostenida en peticiones/segundo; burst es el mÃ¡ximo de rÃ¡faga.
 func NewHostRateLimiter(ratePerSec float64, burst int) *HostRateLimiter {
 	if burst <= 0 {
 		burst = 1
@@ -120,9 +120,9 @@ func (l *HostRateLimiter) Wait(ctx context.Context, host string) error {
 	}
 }
 
-// take intenta consumir un token. Si no hay, devuelve cuánto hay que
+// take intenta consumir un token. Si no hay, devuelve cuÃ¡nto hay que
 // esperar y actualiza el timestamp del bucket para evitar doble conteo
-// de elapsed bajo contención concurrente.
+// de elapsed bajo contenciÃ³n concurrente.
 func (l *HostRateLimiter) take(host string) (time.Duration, bool) {
 	sh := &l.shards[hostShardIdx(host)]
 	sh.mu.Lock()
@@ -176,7 +176,7 @@ func (l *HostRateLimiter) cleanupShardLocked(sh *rateLimiterShard, now time.Time
 	}
 }
 
-// LenBuckets expone el tamaño actual del mapa (tests/diagnóstico).
+// LenBuckets expone el tamaÃ±o actual del mapa (tests/diagnÃ³stico).
 func (l *HostRateLimiter) LenBuckets() int {
 	if l == nil {
 		return 0

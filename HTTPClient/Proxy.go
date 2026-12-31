@@ -1,7 +1,7 @@
 package httpclient
 
 import (
-	Geo "RABBIT/HTTPClient/Geo"
+	Geo "github.com/LeanCoder0718/Meteoryn/HTTPClient/Geo"
 	"errors"
 	"fmt"
 	"net"
@@ -16,8 +16,8 @@ import (
 
 // Errores identificables mediante errors.Is().
 var (
-	ErrInvalidProxy        = errors.New("georoute: formato de proxy inválido")
-	ErrInvalidRegion       = errors.New("georoute: región de proxy inválida")
+	ErrInvalidProxy        = errors.New("georoute: formato de proxy invÃ¡lido")
+	ErrInvalidRegion       = errors.New("georoute: regiÃ³n de proxy invÃ¡lida")
 	ErrProxyTransformation = errors.New("georoute: error transformando proxy")
 	ErrUnsupportedProvider = errors.New("georoute: proveedor de proxy no soportado")
 )
@@ -35,7 +35,7 @@ const (
 	TypeSOCKS5 Type = "socks5"
 )
 
-// Entry representa las credenciales y dirección de un proxy.
+// Entry representa las credenciales y direcciÃ³n de un proxy.
 type Entry struct {
 	Host string
 	Port string
@@ -43,7 +43,7 @@ type Entry struct {
 	Pass string
 }
 
-// key devuelve una clave de identificación del endpoint.
+// key devuelve una clave de identificaciÃ³n del endpoint.
 // No incluye las credenciales.
 func (e Entry) key() string {
 	return net.JoinHostPort(e.Host, e.Port)
@@ -54,7 +54,7 @@ func (e Entry) HasAuth() bool {
 	return e.User != ""
 }
 
-// ParsedProxy contiene la representación normalizada de un proxy.
+// ParsedProxy contiene la representaciÃ³n normalizada de un proxy.
 type ParsedProxy struct {
 	Scheme       string
 	Host         string
@@ -71,10 +71,10 @@ type ParsedProxy struct {
 // ============================================================
 
 // Los prefijos se mantienen centralizados para que tanto la
-// detección como la eliminación del identificador regional
+// detecciÃ³n como la eliminaciÃ³n del identificador regional
 // utilicen exactamente los mismos patrones.
 //
-// Se priorizan los patrones más específicos.
+// Se priorizan los patrones mÃ¡s especÃ­ficos.
 var regionalPrefixes = []string{
 	"-zone-custom-region-",
 	"_zone-custom-region-",
@@ -115,22 +115,22 @@ var regionalPrefixes = []string{
 //  1. URL:
 //     http://user:pass@host:8080
 //
-//  2. URL sin autenticación:
+//  2. URL sin autenticaciÃ³n:
 //     http://host:8080
 //
-//  3. Formato clásico:
+//  3. Formato clÃ¡sico:
 //     host:8080
 //
-//  4. Formato clásico con autenticación:
+//  4. Formato clÃ¡sico con autenticaciÃ³n:
 //     host:8080:user:pass
 //
-// También reconoce etiquetas regionales dentro del username.
+// TambiÃ©n reconoce etiquetas regionales dentro del username.
 func ParseProxy(raw string) (ParsedProxy, error) {
 	raw = strings.TrimSpace(raw)
 
 	if raw == "" {
 		return ParsedProxy{}, fmt.Errorf(
-			"%w: cadena vacía",
+			"%w: cadena vacÃ­a",
 			ErrInvalidProxy,
 		)
 	}
@@ -159,7 +159,7 @@ func ParseProxy(raw string) (ParsedProxy, error) {
 	}
 
 	// --------------------------------------------------------
-	// 2. Separar autenticación y dirección.
+	// 2. Separar autenticaciÃ³n y direcciÃ³n.
 	// --------------------------------------------------------
 
 	if at := strings.LastIndexByte(working, '@'); at >= 0 {
@@ -176,7 +176,7 @@ func ParseProxy(raw string) (ParsedProxy, error) {
 		host, port, err := net.SplitHostPort(hostPort)
 		if err != nil {
 			return ParsedProxy{}, fmt.Errorf(
-				"%w: host:port inválido: %v",
+				"%w: host:port invÃ¡lido: %v",
 				ErrInvalidProxy,
 				err,
 			)
@@ -186,7 +186,7 @@ func ParseProxy(raw string) (ParsedProxy, error) {
 		p.Port = port
 
 	} else {
-		// Formato clásico:
+		// Formato clÃ¡sico:
 		// host:port
 		// host:port:user:pass
 
@@ -196,7 +196,7 @@ func ParseProxy(raw string) (ParsedProxy, error) {
 	}
 
 	// --------------------------------------------------------
-	// 3. Extraer la región del username.
+	// 3. Extraer la regiÃ³n del username.
 	// --------------------------------------------------------
 
 	p.extractRegionFromUsername()
@@ -225,7 +225,7 @@ func isSupportedScheme(scheme string) bool {
 // parseUserInfo separa username y password.
 //
 // PathUnescape permite decodificar escapes porcentuales sin
-// convertir el carácter '+' en un espacio.
+// convertir el carÃ¡cter '+' en un espacio.
 func parseUserInfo(raw string, p *ParsedProxy) error {
 	parts := strings.SplitN(raw, ":", 2)
 
@@ -259,7 +259,7 @@ func parseLegacyProxy(raw string, p *ParsedProxy) error {
 	if strings.HasPrefix(raw, "[") {
 		endBracket := strings.IndexByte(raw, ']')
 		if endBracket <= 1 || endBracket+1 >= len(raw) || raw[endBracket+1] != ':' {
-			return fmt.Errorf("%w: host IPv6 inválido", ErrInvalidProxy)
+			return fmt.Errorf("%w: host IPv6 invÃ¡lido", ErrInvalidProxy)
 		}
 		p.Host = raw[1:endBracket]
 		rest := raw[endBracket+2:]
@@ -306,23 +306,23 @@ func parseLegacyProxy(raw string, p *ParsedProxy) error {
 }
 
 // ============================================================
-// VALIDACIÓN
+// VALIDACIÃ“N
 // ============================================================
 
-// Validate comprueba que el proxy tenga un host y puerto válidos.
+// Validate comprueba que el proxy tenga un host y puerto vÃ¡lidos.
 func (p ParsedProxy) Validate() error {
 	host := strings.TrimSpace(p.Host)
 
 	if host == "" {
 		return fmt.Errorf(
-			"%w: host vacío",
+			"%w: host vacÃ­o",
 			ErrInvalidProxy,
 		)
 	}
 
 	if strings.ContainsAny(host, " \t\r\n/@") {
 		return fmt.Errorf(
-			"%w: caracteres inválidos en host",
+			"%w: caracteres invÃ¡lidos en host",
 			ErrInvalidProxy,
 		)
 	}
@@ -330,7 +330,7 @@ func (p ParsedProxy) Validate() error {
 	port, err := strconv.Atoi(p.Port)
 	if err != nil || port < 1 || port > 65535 {
 		return fmt.Errorf(
-			"%w: puerto inválido %q",
+			"%w: puerto invÃ¡lido %q",
 			ErrInvalidProxy,
 			p.Port,
 		)
@@ -340,10 +340,10 @@ func (p ParsedProxy) Validate() error {
 }
 
 // ============================================================
-// DETECCIÓN REGIONAL
+// DETECCIÃ“N REGIONAL
 // ============================================================
 
-// extractRegionFromUsername detecta una región dentro del usuario
+// extractRegionFromUsername detecta una regiÃ³n dentro del usuario
 // y conserva el username original.
 //
 // Ejemplos:
@@ -380,11 +380,11 @@ func (p *ParsedProxy) extractRegionFromUsername() {
 //
 // Devuelve:
 //
-// detectedRegion: código detectado.
+// detectedRegion: cÃ³digo detectado.
 // prefixStr:       parte anterior y marcador regional.
-// suffixStr:       parte posterior al código.
-// isUpper:         indica si el código original estaba en mayúsculas.
-// found:           indica si se encontró una región.
+// suffixStr:       parte posterior al cÃ³digo.
+// isUpper:         indica si el cÃ³digo original estaba en mayÃºsculas.
+// found:           indica si se encontrÃ³ una regiÃ³n.
 //
 // No modifica el username original.
 func ExtractCountryFromUsername(user string) (detectedRegion string, prefixStr string, suffixStr string, isUpper bool, found bool) {
@@ -410,7 +410,7 @@ func ExtractCountryFromUsername(user string) (detectedRegion string, prefixStr s
 		}
 
 		// Los patrones conocidos pueden contener nombres de
-		// región personalizados. Se conserva el comportamiento
+		// regiÃ³n personalizados. Se conserva el comportamiento
 		// original de aceptar tokens de al menos dos caracteres.
 		return region,
 			user[:start],
@@ -420,7 +420,7 @@ func ExtractCountryFromUsername(user string) (detectedRegion string, prefixStr s
 	}
 
 	// --------------------------------------------------------
-	// 2. Buscar códigos ISO-2 con delimitadores generales.
+	// 2. Buscar cÃ³digos ISO-2 con delimitadores generales.
 	// --------------------------------------------------------
 
 	const delimiters = "-_.:=/"
@@ -444,7 +444,7 @@ func ExtractCountryFromUsername(user string) (detectedRegion string, prefixStr s
 		}
 
 		// Evita aceptar una coincidencia dentro de un token
-		// más largo, como "user-usa".
+		// mÃ¡s largo, como "user-usa".
 		if end < len(user) &&
 			!strings.ContainsRune(delimiters+";@", rune(user[end])) {
 			continue
@@ -460,7 +460,7 @@ func ExtractCountryFromUsername(user string) (detectedRegion string, prefixStr s
 	return "", "", "", false, false
 }
 
-// extractRegionToken extrae el token regional y su posición final.
+// extractRegionToken extrae el token regional y su posiciÃ³n final.
 func extractRegionToken(user string, start int) (string, int) {
 	if start >= len(user) {
 		return "", start
@@ -482,7 +482,7 @@ func extractRegionToken(user string, start int) (string, int) {
 }
 
 // stripRegionalPrefix elimina exclusivamente el marcador y
-// código regional detectados.
+// cÃ³digo regional detectados.
 //
 // Si no reconoce el marcador, no elimina caracteres arbitrariamente.
 func stripRegionalPrefix(prefixStr, suffixStr string) string {
@@ -492,8 +492,8 @@ func stripRegionalPrefix(prefixStr, suffixStr string) string {
 		}
 	}
 
-	// En detección genérica, prefixStr termina con el delimitador
-	// que precede al código ISO.
+	// En detecciÃ³n genÃ©rica, prefixStr termina con el delimitador
+	// que precede al cÃ³digo ISO.
 	if len(prefixStr) > 0 {
 		last := prefixStr[len(prefixStr)-1]
 
@@ -505,7 +505,7 @@ func stripRegionalPrefix(prefixStr, suffixStr string) string {
 	return prefixStr + suffixStr
 }
 
-// IsValidISOCountry comprueba si el código es un país admitido
+// IsValidISOCountry comprueba si el cÃ³digo es un paÃ­s admitido
 // o uno de los comodines especiales.
 func IsValidISOCountry(code string) bool {
 	country := strings.ToUpper(strings.TrimSpace(code))
@@ -519,12 +519,12 @@ func IsValidISOCountry(code string) bool {
 }
 
 // ============================================================
-// CONVERSIÓN A ENTRY
+// CONVERSIÃ“N A ENTRY
 // ============================================================
 
 // parseEntry convierte un proxy en Entry.
 //
-// Se mantiene como función interna para no alterar la API existente.
+// Se mantiene como funciÃ³n interna para no alterar la API existente.
 func parseEntry(raw string) (Entry, bool) {
 	p, err := ParseProxy(raw)
 	if err != nil {
@@ -544,20 +544,20 @@ func parseEntry(raw string) (Entry, bool) {
 // ============================================================
 
 // FormatProxyUserWithSession agrega o reemplaza el identificador
-// de sesión del username. Delega en geo.FormatProxyUserWithSession:
-// una única fuente de verdad compartida por HTTPClient y Geo.
+// de sesiÃ³n del username. Delega en geo.FormatProxyUserWithSession:
+// una Ãºnica fuente de verdad compartida por HTTPClient y Geo.
 //
 // Reconoce dos familias de formatos:
 //
 //	DataImpulse: user__cr.br;sessid.123
-//	Estándar:    user-country-br-session-123
+//	EstÃ¡ndar:    user-country-br-session-123
 //
-// Conserva la etiqueta regional y otros parámetros existentes.
+// Conserva la etiqueta regional y otros parÃ¡metros existentes.
 func FormatProxyUserWithSession(user, sessionID string) string {
 	return Geo.FormatProxyUserWithSession(user, sessionID)
 }
 
-// NewStickyID genera un identificador de sesión único (UUID v4
+// NewStickyID genera un identificador de sesiÃ³n Ãºnico (UUID v4
 // completo). Delega en geo.NewStickyID.
 func NewStickyID() string { return Geo.NewStickyID() }
 
@@ -569,10 +569,10 @@ func ShortStickyToken(stickyID string, length int) string {
 }
 
 // ============================================================
-// RECONSTRUCCIÓN DE URL
+// RECONSTRUCCIÃ“N DE URL
 // ============================================================
 
-// URLString reconstruye la dirección completa del proxy.
+// URLString reconstruye la direcciÃ³n completa del proxy.
 //
 // Si ParsedProxy no tiene esquema, utiliza defaultScheme.
 // Si tampoco existe, utiliza HTTP.
@@ -627,7 +627,7 @@ func (e Entry) ProxyURL(scheme string) (*url.URL, error) {
 	return u, nil
 }
 
-// ProxyURLString devuelve la representación string de ProxyURL.
+// ProxyURLString devuelve la representaciÃ³n string de ProxyURL.
 func (e Entry) ProxyURLString(scheme string) string {
 	u, err := e.ProxyURL(scheme)
 	if err != nil {

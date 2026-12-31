@@ -7,11 +7,11 @@ import (
 	"net/url"
 	"strings"
 
-	parametros "RABBIT/HTTPClient/Parametros"
+	parametros "github.com/LeanCoder0718/Meteoryn/HTTPClient/Parametros"
 )
 
 // ============================================================
-// BUILDER — PETICIONES BASADAS EN LAYOUT
+// BUILDER â€” PETICIONES BASADAS EN LAYOUT
 // ============================================================
 //
 // Builder convierte un Spec en *http.Request aplicando el Layout
@@ -19,18 +19,18 @@ import (
 // una familia de navegador (Chrome/Firefox). El orden y conjunto de
 // cabeceras queda centralizado en Parametros/Layaout.go.
 //
-// Slots gestionados por net/http y por lo tanto ignorados aquí:
+// Slots gestionados por net/http y por lo tanto ignorados aquÃ­:
 //   - pseudo-headers HTTP/2 (:method, :authority, :scheme, :path)
-//   - "cookie"        → lo gestiona http.Client.Jar
-//   - "accept-encoding" → lo gestiona http.Transport (y descomprime)
+//   - "cookie"        â†’ lo gestiona http.Client.Jar
+//   - "accept-encoding" â†’ lo gestiona http.Transport (y descomprime)
 //   - "content-length", "host", "connection", "transfer-encoding"
 //
-// NOTA: net/http no garantiza orden de inserción de headers en el
+// NOTA: net/http no garantiza orden de inserciÃ³n de headers en el
 // wire (HTTP/1.1 los ordena; HTTP/2 usa su propio orden), por lo que
 // el "header order" exacto de navegador no es reproducible con stdlib.
 // El Builder garantiza el CONJUNTO correcto de headers por contexto.
 
-// Identity describe la identidad de navegador de la sesión:
+// Identity describe la identidad de navegador de la sesiÃ³n:
 // User-Agent, idioma y client hints (sec-ch-ua*).
 type Identity struct {
 	UserAgent      string
@@ -83,11 +83,11 @@ func DefaultBuilder() *Builder {
 	return NewBuilder(DefaultIdentity(), parametros.ChromeLayoutSet)
 }
 
-// Layouts expone el LayoutSet activo (para inspección/tests).
+// Layouts expone el LayoutSet activo (para inspecciÃ³n/tests).
 func (b *Builder) Layouts() parametros.LayoutSet { return b.layouts }
 
 // Build construye la *http.Request del Spec. No la ejecuta.
-// Devuelve error si la URL es inválida o falta Method.
+// Devuelve error si la URL es invÃ¡lida o falta Method.
 func (b *Builder) Build(spec *Spec) (*http.Request, error) {
 	if spec == nil {
 		return nil, fmt.Errorf("builder: spec nil")
@@ -99,7 +99,7 @@ func (b *Builder) Build(spec *Spec) (*http.Request, error) {
 
 	u, err := url.Parse(spec.URL)
 	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("builder: URL inválida %q", spec.URL)
+		return nil, fmt.Errorf("builder: URL invÃ¡lida %q", spec.URL)
 	}
 
 	var bodyReader *bytes.Reader
@@ -154,7 +154,7 @@ func (b *Builder) Build(spec *Spec) (*http.Request, error) {
 	return req, nil
 }
 
-// resolveSlot obtiene el valor de un slot dinámico. Devuelve
+// resolveSlot obtiene el valor de un slot dinÃ¡mico. Devuelve
 // (valor, true) si el slot debe escribirse; ("", false) si debe
 // omitirse (gestionado por stdlib o no aplica a esta identidad).
 func (b *Builder) resolveSlot(name string, u *url.URL, spec *Spec) (string, bool) {

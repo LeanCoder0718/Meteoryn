@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	parametros "RABBIT/HTTPClient/Parametros"
+	parametros "github.com/LeanCoder0718/Meteoryn/HTTPClient/Parametros"
 )
 
 // Response es una respuesta HTTP materializada y autocontenida.
@@ -173,7 +173,7 @@ func (r *Response) JSONPretty() (string, error) {
 	}
 	var value any
 	if err := json.Unmarshal(r.BodyBytes, &value); err != nil {
-		return "", fmt.Errorf("response: JSON inválido: %w", err)
+		return "", fmt.Errorf("response: JSON invÃ¡lido: %w", err)
 	}
 	pretty, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
@@ -186,7 +186,7 @@ func (r *Response) SaveToFile(filename string) error {
 		return parametros.ErrEmptyResponseBody
 	}
 	if filename == "" {
-		return errors.New("response: filename vacío")
+		return errors.New("response: filename vacÃ­o")
 	}
 	return os.WriteFile(filename, r.BodyBytes, 0644)
 }
@@ -260,10 +260,10 @@ func (r *Response) decompress() error {
 		return fmt.Errorf("response: descomprimiendo: %w", err)
 	}
 	out := append([]byte(nil), buf.Bytes()...)
-	// NO devolver r.poolBuf al pool aquí: Result.Body puede seguir
+	// NO devolver r.poolBuf al pool aquÃ­: Result.Body puede seguir
 	// aliasando el mismo array (ver newResponseFromHTTP/doOnce) y un
-	// buffer reutilizado corrompería esa referencia. Se descarta y el
-	// GC lo reclama — coste mínimo y sin aliasing.
+	// buffer reutilizado corromperÃ­a esa referencia. Se descarta y el
+	// GC lo reclama â€” coste mÃ­nimo y sin aliasing.
 	r.BodyBytes = out
 	r.poolBuf = nil
 	r.decompressed = true
@@ -330,16 +330,16 @@ func (r *Response) GetURLRedirect() string {
 	return location
 }
 
-// Result conserva la API existente y añade la respuesta tipada.
+// Result conserva la API existente y aÃ±ade la respuesta tipada.
 type Result struct {
 	StatusCode int
 	Header     http.Header
 	Body       []byte
 	BodyBytes  int
-	BytesSent  int64 // tamaño estimado wire del request de ESTE intento
-	// BytesReceived es el tamaño estimado wire de la respuesta de
+	BytesSent  int64 // tamaÃ±o estimado wire del request de ESTE intento
+	// BytesReceived es el tamaÃ±o estimado wire de la respuesta de
 	// ESTE intento (status-line + headers + body; cota superior si
-	// el body venía comprimido).
+	// el body venÃ­a comprimido).
 	BytesReceived int64
 	Elapsed       time.Duration
 	Attempt       int
@@ -354,6 +354,30 @@ type Result struct {
 
 func (r *Result) OK() bool {
 	return r != nil && r.StatusCode >= 200 && r.StatusCode < 300
+}
+func (r *Result) IsSuccess() bool {
+	return r.OK()
+}
+func (r *Result) IsServerError() bool {
+	return r != nil && r.StatusCode >= 500
+}
+func (r *Result) String() string {
+	if r == nil {
+		return ""
+	}
+	return string(r.Body)
+}
+func (r *Result) HeaderValue(name string) string {
+	if r == nil || r.Header == nil {
+		return ""
+	}
+	return r.Header.Get(name)
+}
+func (r *Result) GetURLRedirect() string {
+	if r == nil || r.Response == nil {
+		return ""
+	}
+	return r.Response.GetURLRedirect()
 }
 func (r *Result) Release() {
 	if r == nil {

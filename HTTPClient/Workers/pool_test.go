@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	httpclient "RABBIT/HTTPClient"
-	parametros "RABBIT/HTTPClient/Parametros"
+	httpclient "github.com/LeanCoder0718/Meteoryn/HTTPClient"
+	parametros "github.com/LeanCoder0718/Meteoryn/HTTPClient/Parametros"
 )
 
 func TestPool_MetricsAndCloseWaitsInFlight(t *testing.T) {

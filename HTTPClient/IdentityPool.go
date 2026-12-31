@@ -5,30 +5,30 @@ import (
 	"math/rand/v2"
 	"sync"
 
-	parametros "RABBIT/HTTPClient/Parametros"
+	parametros "github.com/LeanCoder0718/Meteoryn/HTTPClient/Parametros"
 )
 
 // ============================================================
-// IDENTITY POOL — HUELLA DE NAVEGADOR ROTADA POR SESIÓN
+// IDENTITY POOL â€” HUELLA DE NAVEGADOR ROTADA POR SESIÃ“N
 // ============================================================
 //
 // IdentityPool reparte identidades coherentes (User-Agent +
 // Accept-Language + client hints + familia de layouts) entre las
-// sesiones que lo usan vía WithIdentityPool. Cada sesión conserva
+// sesiones que lo usan vÃ­a WithIdentityPool. Cada sesiÃ³n conserva
 // SU identidad durante toda su vida; la diversidad aparece ENTRE
 // sesiones.
 //
 // El pool mezcla dos fuentes:
-//   - Entradas estáticas: identidades fijas (p.ej. Firefox).
+//   - Entradas estÃ¡ticas: identidades fijas (p.ej. Firefox).
 //   - Generadores: funciones que producen una identidad NUEVA en
-//     cada llamada — la versión de Chrome se sortea en cada sesión
+//     cada llamada â€” la versiÃ³n de Chrome se sortea en cada sesiÃ³n
 //     dentro del rango configurado, junto con SO e idioma.
 //
-// Así no hay catálogo repetido: miles de sesiones pueden tener
+// AsÃ­ no hay catÃ¡logo repetido: miles de sesiones pueden tener
 // millones de combinaciones UA/sec-ch-ua distintas.
 //
-// Limitación honesta: con net/http stdlib no se puede controlar el
-// ClientHello TLS (JA3/JA4), así que la huella TLS sigue siendo la
+// LimitaciÃ³n honesta: con net/http stdlib no se puede controlar el
+// ClientHello TLS (JA3/JA4), asÃ­ que la huella TLS sigue siendo la
 // de Go. El pool solo diversifica la capa de headers/UA.
 
 // IdentityEntry es una identidad + su set de layouts coherentes.
@@ -52,9 +52,9 @@ type IdentityPool struct {
 	next    int
 }
 
-// NewIdentityPool crea un pool con el catálogo por defecto:
-// generador de Chrome con versión aleatoria (150-157), SO e idioma
-// sorteados por sesión + Firefox estático.
+// NewIdentityPool crea un pool con el catÃ¡logo por defecto:
+// generador de Chrome con versiÃ³n aleatoria (150-157), SO e idioma
+// sorteados por sesiÃ³n + Firefox estÃ¡tico.
 func NewIdentityPool() *IdentityPool {
 	return &IdentityPool{
 		gens:    []func() identityEntry{randomChromeIdentity},
@@ -62,8 +62,8 @@ func NewIdentityPool() *IdentityPool {
 	}
 }
 
-// NewIdentityPoolFrom crea un pool con entradas estáticas explícitas.
-// Para mezclar generadores usa NewIdentityPool y añade los tuyos con
+// NewIdentityPoolFrom crea un pool con entradas estÃ¡ticas explÃ­citas.
+// Para mezclar generadores usa NewIdentityPool y aÃ±ade los tuyos con
 // AddGenerator.
 func NewIdentityPoolFrom(entries []IdentityEntry) *IdentityPool {
 	p := &IdentityPool{}
@@ -75,9 +75,9 @@ func NewIdentityPoolFrom(entries []IdentityEntry) *IdentityPool {
 	return p
 }
 
-// AddGenerator añade una función que produce identidades nuevas en
-// cada llamada. Cada generador cuenta como una "fuente" más en el
-// sorteo de NextEntry (misma probabilidad que una entrada estática).
+// AddGenerator aÃ±ade una funciÃ³n que produce identidades nuevas en
+// cada llamada. Cada generador cuenta como una "fuente" mÃ¡s en el
+// sorteo de NextEntry (misma probabilidad que una entrada estÃ¡tica).
 func (p *IdentityPool) AddGenerator(gen func() IdentityEntry) {
 	if p == nil || gen == nil {
 		return
@@ -88,7 +88,7 @@ func (p *IdentityPool) AddGenerator(gen func() IdentityEntry) {
 }
 
 // Next devuelve la siguiente identidad del pool.
-// Equivale a DefaultIdentity() si el pool está vacío.
+// Equivale a DefaultIdentity() si el pool estÃ¡ vacÃ­o.
 func (p *IdentityPool) Next() Identity {
 	if p == nil {
 		return DefaultIdentity()
@@ -98,7 +98,7 @@ func (p *IdentityPool) Next() Identity {
 }
 
 // NextEntry devuelve identidad + layouts como pareja coherente.
-// Si hay generadores, sortea entre TODAS las fuentes (estáticas +
+// Si hay generadores, sortea entre TODAS las fuentes (estÃ¡ticas +
 // generadores); un generador produce una identidad fresca cada vez.
 func (p *IdentityPool) NextEntry() (Identity, parametros.LayoutSet) {
 	if p == nil {
@@ -112,7 +112,7 @@ func (p *IdentityPool) NextEntry() (Identity, parametros.LayoutSet) {
 		return DefaultIdentity(), parametros.ChromeLayoutSet
 	}
 
-	// Round-robin entre fuentes para distribución uniforme; los
+	// Round-robin entre fuentes para distribuciÃ³n uniforme; los
 	// generadores devuelven identidad nueva en cada llamada.
 	idx := p.next % total
 	p.next++
@@ -126,7 +126,7 @@ func (p *IdentityPool) NextEntry() (Identity, parametros.LayoutSet) {
 	return e.id, e.layouts
 }
 
-// Len devuelve el número de fuentes del pool (estáticas + generadores).
+// Len devuelve el nÃºmero de fuentes del pool (estÃ¡ticas + generadores).
 func (p *IdentityPool) Len() int {
 	if p == nil {
 		return 0
@@ -146,9 +146,9 @@ const (
 )
 
 // randomChromeIdentity genera una identidad Chrome coherente con
-// versión sorteada en [150,157], SO (Windows/macOS) e idioma
+// versiÃ³n sorteada en [150,157], SO (Windows/macOS) e idioma
 // (en-US / es-ES / en-GB) aleatorios. UA y sec-ch-ua usan SIEMPRE la
-// misma versión — la coherencia es lo que un anti-bot verificaría.
+// misma versiÃ³n â€” la coherencia es lo que un anti-bot verificarÃ­a.
 func randomChromeIdentity() identityEntry {
 	version := chromeVersionMin + rand.IntN(chromeVersionMax-chromeVersionMin+1)
 
@@ -185,7 +185,7 @@ func randomChromeIdentity() identityEntry {
 	}
 }
 
-// firefoxEntry: Firefox no soporta client hints — sin sec-ch-ua*.
+// firefoxEntry: Firefox no soporta client hints â€” sin sec-ch-ua*.
 func firefoxEntry() identityEntry {
 	return identityEntry{
 		id: Identity{

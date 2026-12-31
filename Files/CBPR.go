@@ -12,15 +12,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	Geo "RABBIT/HTTPClient/Geo"
+	Geo "github.com/LeanCoder0718/Meteoryn/HTTPClient/Geo"
 )
 
 // ---------------------------------------------------------------------------
 // Zero-RAM: conteo y muestreo de archivos de combos en streaming.
-// Toda la funcionalidad geográfica delega en RABBIT/HTTPClient/Geo.
+// Toda la funcionalidad geogrÃ¡fica delega en RABBIT/HTTPClient/Geo.
 // ---------------------------------------------------------------------------
 
-// FastCountLines cuenta las líneas de un archivo de cualquier tamaño en streaming por bloques de 1MB a velocidad de disco (Zero-RAM).
+// FastCountLines cuenta las lÃ­neas de un archivo de cualquier tamaÃ±o en streaming por bloques de 1MB a velocidad de disco (Zero-RAM).
 func FastCountLines(filePath string) (int64, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
@@ -53,9 +53,9 @@ func FastCountLines(filePath string) (int64, error) {
 	return count, nil
 }
 
-// SampleCountryDetection realiza un muestreo ultra rápido sin cargar el archivo a RAM
-// para detectar la distribución de países del combo. La lectura y clasificación
-// delegan íntegramente en Geo.CountryDetector.SampleCountries.
+// SampleCountryDetection realiza un muestreo ultra rÃ¡pido sin cargar el archivo a RAM
+// para detectar la distribuciÃ³n de paÃ­ses del combo. La lectura y clasificaciÃ³n
+// delegan Ã­ntegramente en Geo.CountryDetector.SampleCountries.
 func SampleCountryDetection(filePath string, maxSample int) (map[Geo.CountryCode]int, Geo.CountryCode) {
 	file, err := os.Open(filePath)
 	if err != nil {
@@ -67,7 +67,7 @@ func SampleCountryDetection(filePath string, maxSample int) (map[Geo.CountryCode
 	return detector.SampleCountries(file, maxSample)
 }
 
-// ComboStats resume el análisis zero-RAM de un archivo de combos.
+// ComboStats resume el anÃ¡lisis zero-RAM de un archivo de combos.
 type ComboStats struct {
 	Path           string
 	TotalLines     int64
@@ -78,8 +78,8 @@ type ComboStats struct {
 	Duration       time.Duration
 }
 
-// AnalyzeComboFile cuenta las líneas del archivo y realiza un muestreo de país
-// sin cargarlo en RAM. Es la variante "solo telemetría" del análisis.
+// AnalyzeComboFile cuenta las lÃ­neas del archivo y realiza un muestreo de paÃ­s
+// sin cargarlo en RAM. Es la variante "solo telemetrÃ­a" del anÃ¡lisis.
 func AnalyzeComboFile(filePath string, sampleSize int) (*ComboStats, error) {
 	if sampleSize <= 0 {
 		sampleSize = 20000
@@ -102,8 +102,8 @@ func AnalyzeComboFile(filePath string, sampleSize int) (*ComboStats, error) {
 	}, nil
 }
 
-// RenderCountryBreakdown muestra una tabla simple con el conteo de cada país
-// detectado en el combo (solo códigos y contadores, sin dependencias de UI).
+// RenderCountryBreakdown muestra una tabla simple con el conteo de cada paÃ­s
+// detectado en el combo (solo cÃ³digos y contadores, sin dependencias de UI).
 func RenderCountryBreakdown(countryCounts map[Geo.CountryCode]int, totalLines int) {
 	if len(countryCounts) == 0 {
 		return
@@ -135,7 +135,7 @@ func RenderCountryBreakdown(countryCounts map[Geo.CountryCode]int, totalLines in
 	})
 
 	const tableW = 74
-	dividerLine := "  " + strings.Repeat("─", tableW)
+	dividerLine := "  " + strings.Repeat("â”€", tableW)
 	title := "COUNTRY DETECT"
 	leftPad := (tableW - len(title)) / 2
 	if leftPad < 0 {
@@ -146,7 +146,7 @@ func RenderCountryBreakdown(countryCounts map[Geo.CountryCode]int, totalLines in
 	if titleRulePad < 0 {
 		titleRulePad = 0
 	}
-	titleRule := "  " + strings.Repeat(" ", titleRulePad) + strings.Repeat("─", titleRuleW)
+	titleRule := "  " + strings.Repeat(" ", titleRulePad) + strings.Repeat("â”€", titleRuleW)
 
 	fmt.Println()
 	fmt.Println(titleRule)
@@ -165,17 +165,17 @@ func RenderCountryBreakdown(countryCounts map[Geo.CountryCode]int, totalLines in
 		} else {
 			label = fmt.Sprintf("%s (.%s)", it.code, strings.ToLower(string(it.code)))
 		}
-		fmt.Printf("    %-34s │ %d\n", label, it.count)
+		fmt.Printf("    %-34s â”‚ %d\n", label, it.count)
 		displayed++
 	}
 
 	fmt.Println(dividerLine)
-	fmt.Printf("    %-34s │ GENERIC (XX): %d\n", fmt.Sprintf("TOTAL: %d", totalIdentified), genericCount)
+	fmt.Printf("    %-34s â”‚ GENERIC (XX): %d\n", fmt.Sprintf("TOTAL: %d", totalIdentified), genericCount)
 	fmt.Println(dividerLine)
 }
 
 // ---------------------------------------------------------------------------
-// Carga de combos: deduplicación masiva paralela + país por línea (Geo).
+// Carga de combos: deduplicaciÃ³n masiva paralela + paÃ­s por lÃ­nea (Geo).
 // ---------------------------------------------------------------------------
 
 const numShards = 1024
@@ -186,13 +186,13 @@ type shard struct {
 	countryCounts map[Geo.CountryCode]int
 }
 
-// LoadUniqueCombos lee el archivo completo, elimina duplicados exactos y vacías
-// en paralelo (sharding FNV-1a sobre 1024 shards) y clasifica el país de cada
-// línea con Geo.CountryDetector. Devuelve las líneas únicas y el resumen.
+// LoadUniqueCombos lee el archivo completo, elimina duplicados exactos y vacÃ­as
+// en paralelo (sharding FNV-1a sobre 1024 shards) y clasifica el paÃ­s de cada
+// lÃ­nea con Geo.CountryDetector. Devuelve las lÃ­neas Ãºnicas y el resumen.
 //
-// NOTA: a diferencia de FastCountLines/SampleCountryDetection, esta función sí
-// retiene el archivo en RAM (~tamaño del archivo + overhead de mapas). Úsala
-// solo cuando necesites las líneas materializadas; para telemetría pura prefiere
+// NOTA: a diferencia de FastCountLines/SampleCountryDetection, esta funciÃ³n sÃ­
+// retiene el archivo en RAM (~tamaÃ±o del archivo + overhead de mapas). Ãšsala
+// solo cuando necesites las lÃ­neas materializadas; para telemetrÃ­a pura prefiere
 // AnalyzeComboFile.
 func LoadUniqueCombos(filePath string) (*ComboStats, []string, error) {
 	start := time.Now()
@@ -202,7 +202,7 @@ func LoadUniqueCombos(filePath string) (*ComboStats, []string, error) {
 		return nil, nil, fmt.Errorf("files: error leyendo archivo: %w", err)
 	}
 
-	// Quitar BOM UTF-8 si existe (solo afecta a la primera línea)
+	// Quitar BOM UTF-8 si existe (solo afecta a la primera lÃ­nea)
 	data = bytes.TrimPrefix(data, []byte("\xEF\xBB\xBF"))
 
 	var shards [numShards]shard
@@ -301,7 +301,7 @@ func LoadUniqueCombos(filePath string) (*ComboStats, []string, error) {
 					cleanBytes = lineBytes
 				}
 
-				// País: Geo.CountryDetector.Detect resuelve tags explícitos, ULP y combos.
+				// PaÃ­s: Geo.CountryDetector.Detect resuelve tags explÃ­citos, ULP y combos.
 				country := detector.Detect(string(lineBytes))
 
 				hash := uint32(2166136261)

@@ -1,4 +1,4 @@
-module RABBIT
+module github.com/LeanCoder0718/Meteoryn
 
 go 1.26.0
 

@@ -12,34 +12,34 @@ import (
 	"sync/atomic"
 	"time"
 
-	Geo "RABBIT/HTTPClient/Geo"
-	parametros "RABBIT/HTTPClient/Parametros"
-	retry "RABBIT/HTTPClient/Retry"
+	Geo "github.com/LeanCoder0718/Meteoryn/HTTPClient/Geo"
+	parametros "github.com/LeanCoder0718/Meteoryn/HTTPClient/Parametros"
+	retry "github.com/LeanCoder0718/Meteoryn/HTTPClient/Retry"
 )
 
 // ============================================================
-// SESIÓN HTTP — NÚCLEO DE CONEXIÓN
+// SESIÃ“N HTTP â€” NÃšCLEO DE CONEXIÃ“N
 // ============================================================
 //
-// Una Session es una identidad de navegación completa y aislada:
+// Una Session es una identidad de navegaciÃ³n completa y aislada:
 //
 //	- http.Client + http.Transport propios (pool de sockets propio)
 //	- Jar de cookies con scope eTLD+1
-//	- Proxy resuelto (directo, estático, pool o fuente dinámica)
+//	- Proxy resuelto (directo, estÃ¡tico, pool o fuente dinÃ¡mica)
 //	- stickyID propio para pinnear IP de salida del proveedor
 //	- Builder con layout de navegador (Chrome/Firefox)
 //
-// Modos de conexión (TransportConfig.ConnectionMode):
+// Modos de conexiÃ³n (TransportConfig.ConnectionMode):
 //
-//	ConnReuse → keep-alive: reutiliza sockets del transporte.
-//	ConnFresh → DisableKeepAlives: TCP+TLS nuevo por petición.
+//	ConnReuse â†’ keep-alive: reutiliza sockets del transporte.
+//	ConnFresh â†’ DisableKeepAlives: TCP+TLS nuevo por peticiÃ³n.
 //
 // El ciclo de vida de las sesiones lo administra LifecycleManager;
 // la concurrencia global, workers.Pool.
 
 // ProxyLease es un proxy prestado por un ProxySource. Release se
 // invoca exactamente una vez al terminar de usar el lease
-// (success=true) o al descartar la sesión (err != nil).
+// (success=true) o al descartar la sesiÃ³n (err != nil).
 type ProxyLease struct {
 	Entry   Entry
 	Release func(err error)
@@ -47,7 +47,7 @@ type ProxyLease struct {
 
 // ProxySource abstrae el origen de proxies: pool interno simple,
 // Geo.ProxyManager, o cualquier proveedor externo. Puede devolver
-// nil, nil para indicar "sin proxy" (conexión directa).
+// nil, nil para indicar "sin proxy" (conexiÃ³n directa).
 type ProxySource func(ctx context.Context) (*ProxyLease, error)
 
 // SessionOption configura una Session en NewSession.
@@ -78,7 +78,7 @@ type sessionParams struct {
 	proxyErr      error
 }
 
-// WithProxyEntry fija un proxy estático.
+// WithProxyEntry fija un proxy estÃ¡tico.
 func WithProxyEntry(e Entry) SessionOption {
 	return func(p *sessionParams) {
 		p.proxyEntry = &e
@@ -86,7 +86,7 @@ func WithProxyEntry(e Entry) SessionOption {
 	}
 }
 
-// WithProxyRaw parsea y fija un proxy desde formato clásico o URL.
+// WithProxyRaw parsea y fija un proxy desde formato clÃ¡sico o URL.
 func WithProxyRaw(raw string) SessionOption {
 	return func(p *sessionParams) {
 		trimmed := strings.TrimSpace(raw)
@@ -107,14 +107,14 @@ func WithProxies(raw []string) SessionOption {
 	return func(p *sessionParams) { p.proxyRaw = append([]string{}, raw...) }
 }
 
-// WithProxySource inyecta una fuente dinámica de proxies (p.ej. un
+// WithProxySource inyecta una fuente dinÃ¡mica de proxies (p.ej. un
 // adapter sobre geo.ProxyManager.AcquireWithToken).
 func WithProxySource(src ProxySource) SessionOption {
 	return func(p *sessionParams) { p.proxySrc = src }
 }
 
 // WithJar inyecta un Jar existente (para compartir cookies entre
-// sesiones del mismo actor). nil = jar nueva por sesión.
+// sesiones del mismo actor). nil = jar nueva por sesiÃ³n.
 func WithJar(j *Jar) SessionOption {
 	return func(p *sessionParams) { p.jar = j }
 }
@@ -124,7 +124,7 @@ func WithConnectionMode(m parametros.ConnectionMode) SessionOption {
 	return func(p *sessionParams) { p.mode = m }
 }
 
-// WithStickyID fija explícitamente el stickyID de la sesión.
+// WithStickyID fija explÃ­citamente el stickyID de la sesiÃ³n.
 func WithStickyID(id string) SessionOption {
 	return func(p *sessionParams) { p.stickyID = id }
 }
@@ -145,15 +145,15 @@ func WithLayoutSet(set parametros.LayoutSet) SessionOption {
 }
 
 // WithRateLimiter inyecta un HostRateLimiter compartido. Si no se
-// indica y cfg.Worker.RateLimitPerHost > 0, la sesión crea uno propio
-// (workers.Pool comparte una única instancia entre todas sus sesiones).
+// indica y cfg.Worker.RateLimitPerHost > 0, la sesiÃ³n crea uno propio
+// (workers.Pool comparte una Ãºnica instancia entre todas sus sesiones).
 func WithRateLimiter(l *HostRateLimiter) SessionOption {
 	return func(p *sessionParams) { p.rateLimiter = l }
 }
 
 // WithGlobalRateLimiter inyecta un limiter compartido que acota la
-// tasa TOTAL de peticiones de la sesión sin importar el host (techo
-// contra el proxy/proveedor). workers.Pool comparte una única
+// tasa TOTAL de peticiones de la sesiÃ³n sin importar el host (techo
+// contra el proxy/proveedor). workers.Pool comparte una Ãºnica
 // instancia entre todas sus sesiones. La espera se hace con la clave
 // "*" antes del rate limit por host en cada intento.
 func WithGlobalRateLimiter(l *HostRateLimiter) SessionOption {
@@ -161,7 +161,7 @@ func WithGlobalRateLimiter(l *HostRateLimiter) SessionOption {
 }
 
 // WithIdentityPool rota la identidad (User-Agent + client hints +
-// familia de layouts) por sesión a partir del pool. Cada sesión
+// familia de layouts) por sesiÃ³n a partir del pool. Cada sesiÃ³n
 // resultante queda con una huella coherente distinta. Tiene prioridad
 // sobre WithIdentity/WithLayoutSet cuando se aplica.
 func WithIdentityPool(pool *IdentityPool) SessionOption {
@@ -174,9 +174,9 @@ func WithIdentityPool(pool *IdentityPool) SessionOption {
 }
 
 // WithCircuitBreaker inyecta un breaker por host compartido. Las
-// sesiones fallan rápido (ErrCircuitOpen) cuando un host acumula
+// sesiones fallan rÃ¡pido (ErrCircuitOpen) cuando un host acumula
 // fallos consecutivos de transporte/5xx. workers.Pool comparte una
-// única instancia.
+// Ãºnica instancia.
 func WithCircuitBreaker(b *HostCircuitBreaker) SessionOption {
 	return func(p *sessionParams) { p.cb = b }
 }
@@ -187,9 +187,9 @@ func WithLatencyTracker(t *LatencyTracker) SessionOption {
 	return func(p *sessionParams) { p.latency = t }
 }
 
-// WithWarmupURL hace que la sesión, tras construirse, lance en
+// WithWarmupURL hace que la sesiÃ³n, tras construirse, lance en
 // background un HEAD a esa URL para calentar DNS/TCP/TLS+CONNECT del
-// proxy antes del primer request real. La sesión se devuelve ya —
+// proxy antes del primer request real. La sesiÃ³n se devuelve ya â€”
 // el warm-up es best-effort y no bloquea.
 func WithWarmupURL(raw string) SessionOption {
 	return func(p *sessionParams) {
@@ -199,26 +199,26 @@ func WithWarmupURL(raw string) SessionOption {
 	}
 }
 
-// WithGeoRouting controla el geo-routing por línea. enabled=false (default)
-// deja la sesión intacta; enabled=true hace que antes de cada intento la
-// sesión lea el país del context.Context (Geo.WithCountry, o
+// WithGeoRouting controla el geo-routing por lÃ­nea. enabled=false (default)
+// deja la sesiÃ³n intacta; enabled=true hace que antes de cada intento la
+// sesiÃ³n lea el paÃ­s del context.Context (Geo.WithCountry, o
 // progress.Line.Context() con Progress.WithCountryContext) y reescriba el
-// tag de país del username del proxy (-country-US → -country-FR, __cr.us →
+// tag de paÃ­s del username del proxy (-country-US â†’ -country-FR, __cr.us â†’
 // __cr.fr, etc.) reconstruyendo el transporte solo cuando cambia.
 //
 // Interruptor maestro adicional: Geo.ActiveApplyGeo (default true). Si el
-// usuario lo pone en false — igual que la "Opción 4: proxies directos" de
-// GeoRoute — TODO el geo-routing queda desactivado globalmente aunque la
-// sesión lo haya pedido.
+// usuario lo pone en false â€” igual que la "OpciÃ³n 4: proxies directos" de
+// GeoRoute â€” TODO el geo-routing queda desactivado globalmente aunque la
+// sesiÃ³n lo haya pedido.
 //
 // Sin providerCfg: solo reescribe tags regionales ya existentes en el
 // username (Geo.SetCountryInUsername). Con un Geo.ProxyProviderConfig
-// además puede AGREGAR el tag cuando el username no tiene ninguno
+// ademÃ¡s puede AGREGAR el tag cuando el username no tiene ninguno
 // (p.ej. Geo.BrightDataProviderConfig()).
 //
-// Líneas sin país detectable (XX/vacío) o usernames sin tag dejan el
-// proxy intacto. Cada sesión mantiene su propio país — dos workers con
-// líneas de países distintos usan proxies distintos de forma independiente.
+// LÃ­neas sin paÃ­s detectable (XX/vacÃ­o) o usernames sin tag dejan el
+// proxy intacto. Cada sesiÃ³n mantiene su propio paÃ­s â€” dos workers con
+// lÃ­neas de paÃ­ses distintos usan proxies distintos de forma independiente.
 func WithGeoRouting(enabled bool, providerCfg ...Geo.ProxyProviderConfig) SessionOption {
 	return func(p *sessionParams) {
 		p.geoEnabled = enabled
@@ -229,14 +229,14 @@ func WithGeoRouting(enabled bool, providerCfg ...Geo.ProxyProviderConfig) Sessio
 }
 
 // WithDebugJSON activa el log de peticiones en formato JSON-lines
-// (una línea JSON por intento) en vez del render visual. Ideal para
-// recolectar métricas con herramientas externas.
+// (una lÃ­nea JSON por intento) en vez del render visual. Ideal para
+// recolectar mÃ©tricas con herramientas externas.
 func WithDebugJSON(on bool) SessionOption {
 	return func(p *sessionParams) { p.debugJSON, p.debugJSONSet = on, true }
 }
 
 // WithDebug activa el log detallado de peticiones/respuestas para esta
-// sesión, ignorando cfg.Debug. Equivale a llamar a SetDebug tras crearla.
+// sesiÃ³n, ignorando cfg.Debug. Equivale a llamar a SetDebug tras crearla.
 func WithDebug(on bool) SessionOption {
 	return func(p *sessionParams) { p.debug, p.debugSet = on, true }
 }
@@ -262,7 +262,7 @@ type Session struct {
 
 	// Identidad resoluble en rebuilds: identityFn genera un nuevo par
 	// (identidad+layouts) en cada llamada; si es nil se reutilizan la
-	// identidad y layouts estáticos guardados.
+	// identidad y layouts estÃ¡ticos guardados.
 	identityFn func() (Identity, parametros.LayoutSet)
 	staticID   Identity
 	layouts    parametros.LayoutSet
@@ -272,6 +272,7 @@ type Session struct {
 	transport  *http.Transport
 	tlsCache   tls.ClientSessionCache
 	proxy      *Entry
+	baseProxy  *Entry // copia limpia original para restaurar User en paÃ­ses Unknown/XX
 	proxyLease *ProxyLease
 	stickyID   string
 	mode       parametros.ConnectionMode
@@ -288,7 +289,7 @@ type Session struct {
 	geoSwitches  atomic.Uint64
 }
 
-// SessionStats es una copia de las métricas de la sesión.
+// SessionStats es una copia de las mÃ©tricas de la sesiÃ³n.
 type SessionStats struct {
 	Requests     uint64
 	Errors       uint64
@@ -299,14 +300,14 @@ type SessionStats struct {
 	GeoSwitches  uint64
 }
 
-// NewSession crea una sesión lista para usar. Devuelve error si la
-// config es inválida o el proxy no se pudo resolver.
+// NewSession crea una sesiÃ³n lista para usar. Devuelve error si la
+// config es invÃ¡lida o el proxy no se pudo resolver.
 func NewSession(cfg *parametros.Config, opts ...SessionOption) (*Session, error) {
 	if cfg == nil {
 		cfg = parametros.Default()
 	}
 	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("session: config inválida: %w", err)
+		return nil, fmt.Errorf("session: config invÃ¡lida: %w", err)
 	}
 	cfg = cfg.Clone()
 
@@ -368,7 +369,7 @@ func NewSession(cfg *parametros.Config, opts ...SessionOption) (*Session, error)
 		}
 		if params.identityFn != nil {
 			// La identidad se sortea AHORA y queda fija para la vida
-			// de la sesión; identityFn permite rotarla en rebuilds.
+			// de la sesiÃ³n; identityFn permite rotarla en rebuilds.
 			id, set = params.identityFn()
 		}
 		s.staticID = id
@@ -387,20 +388,22 @@ func NewSession(cfg *parametros.Config, opts ...SessionOption) (*Session, error)
 	case len(params.proxyRaw) > 0:
 		pool, err := newRoundRobinProxies(params.proxyRaw)
 		if err != nil {
-			return nil, fmt.Errorf("session: proxies inválidos: %w", err)
+			return nil, fmt.Errorf("session: proxies invÃ¡lidos: %w", err)
 		}
 		s.proxyPool = pool
 		s.proxySrc = pool.acquire
 	case params.proxyEntry != nil:
 		e := *params.proxyEntry
 		s.proxy = &e
+		bp := e
+		s.baseProxy = &bp
 	}
 
 	if s.stickyID == "" {
 		s.stickyID = NewStickyID()
 	}
 
-	// Resolver proxy inicial si hay fuente dinámica.
+	// Resolver proxy inicial si hay fuente dinÃ¡mica.
 	if s.proxySrc != nil && s.proxy == nil {
 		lease, err := s.acquireProxy(context.Background())
 		if err != nil {
@@ -410,6 +413,8 @@ func NewSession(cfg *parametros.Config, opts ...SessionOption) (*Session, error)
 		if lease != nil {
 			e := lease.Entry
 			s.proxy = &e
+			bp := e
+			s.baseProxy = &bp
 		}
 	}
 
@@ -428,8 +433,8 @@ func NewSession(cfg *parametros.Config, opts ...SessionOption) (*Session, error)
 }
 
 // prewarm lanza un HEAD best-effort a warmupURL usando el cliente de
-// la sesión (mismo proxy, jar y transporte). Errores ignorados: el
-// request real reintentará si el warm-up falló.
+// la sesiÃ³n (mismo proxy, jar y transporte). Errores ignorados: el
+// request real reintentarÃ¡ si el warm-up fallÃ³.
 func (s *Session) prewarm() {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -503,11 +508,11 @@ func (s *Session) effectiveProxy() *Entry {
 	return &e
 }
 
-// StickyID retorna el identificador de sesión lógica.
+// StickyID retorna el identificador de sesiÃ³n lÃ³gica.
 func (s *Session) StickyID() string { return s.stickyID }
 
 // ResetStickyID regenera el stickyID y reconstruye el cliente para
-// que la próxima conexión salga por una nueva sesión del proveedor.
+// que la prÃ³xima conexiÃ³n salga por una nueva sesiÃ³n del proveedor.
 func (s *Session) ResetStickyID() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -516,7 +521,7 @@ func (s *Session) ResetStickyID() error {
 }
 
 // ============================================================
-// BUILD / ROTACIÓN DE CLIENTE
+// BUILD / ROTACIÃ“N DE CLIENTE
 // ============================================================
 
 // buildClient reconstruye http.Client + Transport con el estado
@@ -539,7 +544,7 @@ func (s *Session) buildClient() error {
 }
 
 // Reconnect cierra las conexiones idle y reconstruye el cliente con
-// el mismo proxy/jar (nuevos sockets TLS, misma sesión lógica).
+// el mismo proxy/jar (nuevos sockets TLS, misma sesiÃ³n lÃ³gica).
 func (s *Session) Reconnect() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -548,7 +553,7 @@ func (s *Session) Reconnect() error {
 
 // RotateProxy libera el lease actual y adquiere uno nuevo de la
 // fuente configurada, regenerando el stickyID. Si no hay fuente
-// dinámica, equivale a ResetStickyID + Reconnect.
+// dinÃ¡mica, equivale a ResetStickyID + Reconnect.
 func (s *Session) RotateProxy(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -559,14 +564,18 @@ func (s *Session) RotateProxy(ctx context.Context) error {
 		lease, err := s.proxySrc(ctx)
 		if err != nil {
 			s.proxy = nil
+			s.baseProxy = nil
 			return fmt.Errorf("session: rotando proxy: %w", err)
 		}
 		s.proxyLease = lease
 		if lease != nil {
 			e := lease.Entry
 			s.proxy = &e
+			bp := e
+			s.baseProxy = &bp
 		} else {
 			s.proxy = nil
+			s.baseProxy = nil
 		}
 	}
 
@@ -575,10 +584,10 @@ func (s *Session) RotateProxy(ctx context.Context) error {
 	return s.buildClient()
 }
 
-// RebuildIdentity regenera la huella completa de la sesión: nueva
+// RebuildIdentity regenera la huella completa de la sesiÃ³n: nueva
 // identidad de navegador (si hay identityFn, p.ej. IdentityPool),
-// jar limpio, nuevo stickyID y nueva conexión. Es la acción más
-// agresiva del retry engine (ClassTLSFingerprint, o escalación de
+// jar limpio, nuevo stickyID y nueva conexiÃ³n. Es la acciÃ³n mÃ¡s
+// agresiva del retry engine (ClassTLSFingerprint, o escalaciÃ³n de
 // Blocked/Challenge en intento >=2).
 func (s *Session) RebuildIdentity() error {
 	s.mu.Lock()
@@ -596,7 +605,7 @@ func (s *Session) RebuildIdentity() error {
 	return s.buildClient()
 }
 
-// CloseIdleConnections libera sockets idle sin destruir la sesión.
+// CloseIdleConnections libera sockets idle sin destruir la sesiÃ³n.
 func (s *Session) CloseIdleConnections() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -605,7 +614,7 @@ func (s *Session) CloseIdleConnections() {
 	}
 }
 
-// Close libera recursos de la sesión de forma permanente.
+// Close libera recursos de la sesiÃ³n de forma permanente.
 func (s *Session) Close() {
 	if !s.closed.CompareAndSwap(false, true) {
 		return
@@ -619,17 +628,17 @@ func (s *Session) Close() {
 }
 
 // ============================================================
-// EJECUCIÓN
+// EJECUCIÃ“N
 // ============================================================
 
-// errRequestBuild marca errores de construcción de la petición:
-// nunca son reintentables (URL inválida, spec malformado).
+// errRequestBuild marca errores de construcciÃ³n de la peticiÃ³n:
+// nunca son reintentables (URL invÃ¡lida, spec malformado).
 var errRequestBuild = errors.New("session: error construyendo request")
 
-// Do ejecuta spec con reintentos según cfg.Retry y el clasificador
-// estándar (WAF, rate-limit, errores de red, TLS). Las acciones del
+// Do ejecuta spec con reintentos segÃºn cfg.Retry y el clasificador
+// estÃ¡ndar (WAF, rate-limit, errores de red, TLS). Las acciones del
 // engine (rotar proxy, reconectar, rebuild identity) se aplican
-// sobre el estado de la sesión.
+// sobre el estado de la sesiÃ³n.
 func (s *Session) Do(ctx context.Context, spec Spec) (*Result, error) {
 	if s.closed.Load() {
 		return nil, parametros.ErrSessionClosed
@@ -651,8 +660,8 @@ func (s *Session) Do(ctx context.Context, spec Spec) (*Result, error) {
 
 	var lastResult *Result
 	var lastErr error
-	// Bytes wire acumulados de TODOS los intentos (éxitos y fallos con
-	// respuesta). Los reintentos también consumen proxy/bandwidth.
+	// Bytes wire acumulados de TODOS los intentos (Ã©xitos y fallos con
+	// respuesta). Los reintentos tambiÃ©n consumen proxy/bandwidth.
 	var totSent, totRecv int64
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -680,8 +689,8 @@ func (s *Session) Do(ctx context.Context, spec Spec) (*Result, error) {
 			lastErr = err
 			lastResult = nil
 		} else {
-			// "Éxito" = respuesta completa sin error de transporte;
-			// un 4xx/5xx es una respuesta válida, no un fallo de
+			// "Ã‰xito" = respuesta completa sin error de transporte;
+			// un 4xx/5xx es una respuesta vÃ¡lida, no un fallo de
 			// infraestructura (los reintentos los decide el engine).
 			if res != nil && res.StatusCode < 500 {
 				s.successes.Add(1)
@@ -690,8 +699,8 @@ func (s *Session) Do(ctx context.Context, spec Spec) (*Result, error) {
 			lastErr = nil
 		}
 
-		// Construir señal para el clasificador incluso en éxito
-		// (un 403/429/503 también es reintentable).
+		// Construir seÃ±al para el clasificador incluso en Ã©xito
+		// (un 403/429/503 tambiÃ©n es reintentable).
 		sig.MaxAttempts = maxAttempts
 
 		dec := s.retryEng.Decide(attempt, sig)
@@ -707,16 +716,16 @@ func (s *Session) Do(ctx context.Context, spec Spec) (*Result, error) {
 			return res, nil
 		}
 
-		// Presupuesto de reintentos del job (si el caller lo fijó vía
+		// Presupuesto de reintentos del job (si el caller lo fijÃ³ vÃ­a
 		// WithRetryBudget): cuando se agota, se corta el loop y se
-		// devuelve el último resultado/error — igual que al agotar
-		// maxAttempts. lastResult sigue vivo (no se liberó).
+		// devuelve el Ãºltimo resultado/error â€” igual que al agotar
+		// maxAttempts. lastResult sigue vivo (no se liberÃ³).
 		if b := RetryBudgetFrom(ctx); b != nil && !b.TryConsume() {
 			break
 		}
 
 		// Los intentos intermedios no se devuelven al caller: liberar su
-		// buffer pooled antes de backoff/rotación para no acumular memoria.
+		// buffer pooled antes de backoff/rotaciÃ³n para no acumular memoria.
 		if res != nil {
 			res.Release()
 			res = nil
@@ -734,7 +743,7 @@ func (s *Session) Do(ctx context.Context, spec Spec) (*Result, error) {
 		}
 
 		if err := s.applyAction(ctx, s.retryAction(dec, &spec, err, attempt)); err != nil {
-			return nil, fmt.Errorf("session: aplicando acción %v: %w", dec.Action, err)
+			return nil, fmt.Errorf("session: aplicando acciÃ³n %v: %w", dec.Action, err)
 		}
 	}
 
@@ -744,7 +753,7 @@ func (s *Session) Do(ctx context.Context, spec Spec) (*Result, error) {
 		}
 		return nil, &parametros.MaxRetriesError{Attempts: maxAttempts, LastErr: lastErr}
 	}
-	// Se agotaron intentos pero la última respuesta fue un status
+	// Se agotaron intentos pero la Ãºltima respuesta fue un status
 	// reintentable: devolverla tal cual para que el caller decida.
 	if lastResult != nil {
 		lastResult.TotalBytesSent = totSent
@@ -753,12 +762,12 @@ func (s *Session) Do(ctx context.Context, spec Spec) (*Result, error) {
 	return lastResult, nil
 }
 
-// doOnce ejecuta UNA petición HTTP sin reintentos.
+// doOnce ejecuta UNA peticiÃ³n HTTP sin reintentos.
 func (s *Session) doOnce(ctx context.Context, spec *Spec, attempt int) (*Result, retry.Signal, error) {
 	s.requests.Add(1)
 
-	// Geo-routing: reescribir el país del proxy según el país de la
-	// línea en ctx antes de cada intento (self-healing tras rotaciones).
+	// Geo-routing: reescribir el paÃ­s del proxy segÃºn el paÃ­s de la
+	// lÃ­nea en ctx antes de cada intento (self-healing tras rotaciones).
 	if err := s.applyGeoCountry(ctx); err != nil {
 		return nil, retry.Signal{
 			Method:       spec.Method,
@@ -790,8 +799,8 @@ func (s *Session) doOnce(ctx context.Context, spec *Spec, attempt int) (*Result,
 	}
 
 	// Rate limit global: techo total del pool contra el proxy/
-	// proveedor. Se consume ANTES del límite por host (el recurso
-	// escaso es el proxy, no el destino). La clave "*" es única.
+	// proveedor. Se consume ANTES del lÃ­mite por host (el recurso
+	// escaso es el proxy, no el destino). La clave "*" es Ãºnica.
 	if err := s.globalLimiter.Wait(ctx, "*"); err != nil {
 		return nil, retry.Signal{
 			NetErr:       err,
@@ -834,7 +843,7 @@ func (s *Session) doOnce(ctx context.Context, spec *Spec, attempt int) (*Result,
 	}
 	defer resp.Body.Close()
 
-	// Leer body con límite.
+	// Leer body con lÃ­mite.
 	limit := s.cfg.Transport.MaxResponseBodyBytes
 	if spec.MaxResponseBytes > 0 {
 		limit = spec.MaxResponseBytes
@@ -864,9 +873,9 @@ func (s *Session) doOnce(ctx context.Context, spec *Spec, attempt int) (*Result,
 		}, readErr
 	}
 
-	// Métricas de bytes wire: request estimado + respuesta con headers.
+	// MÃ©tricas de bytes wire: request estimado + respuesta con headers.
 	// Nota: el body recibido puede estar descomprimido en memoria
-	// (gzip), así que BytesReceived es una cota superior del wire real.
+	// (gzip), asÃ­ que BytesReceived es una cota superior del wire real.
 	recvWire := estimateResponseWireBytes(resp, len(body))
 	s.bytesIn.Add(uint64(recvWire))
 	s.bytesOut.Add(uint64(sentBytes))
@@ -883,7 +892,7 @@ func (s *Session) doOnce(ctx context.Context, spec *Spec, attempt int) (*Result,
 
 	// Latencia y circuit breaker: cualquier respuesta cuenta; solo
 	// los fallos de infraestructura (transporte o 5xx) alimentan el
-	// breaker — los 4xx son respuestas válidas del servidor.
+	// breaker â€” los 4xx son respuestas vÃ¡lidas del servidor.
 	s.latency.Record(req.URL.Host, elapsed)
 	if s.cb != nil {
 		s.cb.Record(req.URL.Host, resp.StatusCode >= 500)
@@ -908,7 +917,7 @@ func (s *Session) doOnce(ctx context.Context, spec *Spec, attempt int) (*Result,
 	return result, sig, nil
 }
 
-// retryAction ajusta la acción del engine según el Spec: con
+// retryAction ajusta la acciÃ³n del engine segÃºn el Spec: con
 // PreferSameIP, un fallo de transporte en el primer reintento usa
 // Reconnect (misma IP) en vez de RotateProxy. Solo aplica cuando
 // hubo error de transporte (err != nil): las respuestas HTTP
@@ -922,7 +931,7 @@ func (s *Session) retryAction(dec retry.Decision, spec *Spec, execErr error, att
 	return dec.Action
 }
 
-// applyAction ejecuta la transición de estado sugerida por el
+// applyAction ejecuta la transiciÃ³n de estado sugerida por el
 // retry engine. Se llama FUERA del mutex de buildClient donde sea
 // posible; RotateProxy/ResetStickyID toman su propio lock.
 func (s *Session) applyAction(ctx context.Context, action retry.Action) error {
@@ -940,10 +949,28 @@ func (s *Session) applyAction(ctx context.Context, action retry.Action) error {
 	}
 }
 
-// applyGeoCountry reescribe el tag de país del username del proxy según
-// el país presente en ctx (Geo.WithCountry / progress.Line.Context).
+// applyGeoCountry reescribe el tag de paÃ­s del username del proxy segÃºn
+// el paÃ­s presente en ctx (Geo.WithCountry / progress.Line.Context).
 // Solo reconstruye el transporte cuando el username cambia realmente;
 // se invoca antes de cada intento para sobrevivir a RotateProxy.
+// RestoreBaseProxy restaura el username original del proxy base (sin el
+// Ãºltimo tag regional reescrito por applyGeoCountry) para evitar que una
+// sesiÃ³n reutilizada conserve el paÃ­s del combo anterior cuando la siguiente
+// lÃ­nea tiene paÃ­s desconocido (XX).
+func (s *Session) RestoreBaseProxy() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.proxy == nil || s.baseProxy == nil || s.proxy.User == s.baseProxy.User {
+		return nil
+	}
+	s.proxy.User = s.baseProxy.User
+	return s.buildClient()
+}
+
+// applyGeoCountry reescribe el tag regional del proxy activo a partir
+// del paÃ­s en ctx (ej: Geo.WithCountry / Progress.WithCountryContext).
+// Si el contexto no trae paÃ­s vÃ¡lido o Geo.ActiveApplyGeo estÃ¡ en false,
+// deja la sesiÃ³n intacta.
 func (s *Session) applyGeoCountry(ctx context.Context) error {
 	if !s.geoEnabled || !Geo.ActiveApplyGeo {
 		return nil
@@ -979,9 +1006,9 @@ func (s *Session) applyGeoCountry(ctx context.Context) error {
 	return s.buildClient()
 }
 
-// Stats devuelve una copia de las métricas acumuladas.
+// Stats devuelve una copia de las mÃ©tricas acumuladas.
 // BytesIn/BytesOut son estimaciones wire e incluyen TODOS los
-// intentos de retry; útiles para deltas por job en workers.Pool.
+// intentos de retry; Ãºtiles para deltas por job en workers.Pool.
 func (s *Session) Stats() SessionStats {
 	return SessionStats{
 		Requests:    s.requests.Load(),
@@ -994,7 +1021,7 @@ func (s *Session) Stats() SessionStats {
 	}
 }
 
-// Jar expone el cookie jar de la sesión.
+// Jar expone el cookie jar de la sesiÃ³n.
 func (s *Session) Jar() *Jar { return s.jar }
 
 // Client expone el http.Client subyacente para casos avanzados.
@@ -1020,7 +1047,7 @@ func (s *Session) CurrentProxy() *Entry {
 // POOL INTERNO ROUND-ROBIN
 // ============================================================
 
-// roundRobinProxies es un ProxySource simple sobre una lista estática.
+// roundRobinProxies es un ProxySource simple sobre una lista estÃ¡tica.
 type roundRobinProxies struct {
 	entries []Entry
 	rr      atomic.Uint64
@@ -1035,12 +1062,12 @@ func newRoundRobinProxies(raw []string) (*roundRobinProxies, error) {
 		}
 		e, ok := parseEntry(r)
 		if !ok || e.Host == "" {
-			return nil, fmt.Errorf("proxy inválido: %q", r)
+			return nil, fmt.Errorf("proxy invÃ¡lido: %q", r)
 		}
 		entries = append(entries, e)
 	}
 	if len(entries) == 0 {
-		return nil, errors.New("lista de proxies vacía")
+		return nil, errors.New("lista de proxies vacÃ­a")
 	}
 	return &roundRobinProxies{entries: entries}, nil
 }
@@ -1063,7 +1090,7 @@ func (p *roundRobinProxies) acquire(ctx context.Context) (*ProxyLease, error) {
 // HELPERS
 // ============================================================
 
-// estimateRequestBytes aproxima el tamaño wire del request:
+// estimateRequestBytes aproxima el tamaÃ±o wire del request:
 // request-line + Host + headers + body. No incluye framing TCP/TLS.
 func estimateRequestBytes(req *http.Request, bodyLen int) int64 {
 	if req == nil {
@@ -1084,9 +1111,9 @@ func estimateRequestBytes(req *http.Request, bodyLen int) int64 {
 	return size
 }
 
-// estimateResponseWireBytes aproxima el tamaño wire de la respuesta:
-// status-line + headers + body. El body puede ser la versión
-// descomprimida (mayor que el wire si el servidor envió gzip), por lo
+// estimateResponseWireBytes aproxima el tamaÃ±o wire de la respuesta:
+// status-line + headers + body. El body puede ser la versiÃ³n
+// descomprimida (mayor que el wire si el servidor enviÃ³ gzip), por lo
 // que el resultado es una cota superior conservadora.
 func estimateResponseWireBytes(resp *http.Response, bodyLen int) int64 {
 	if resp == nil {
@@ -1105,7 +1132,7 @@ func estimateResponseWireBytes(resp *http.Response, bodyLen int) int64 {
 	return size + int64(bodyLen)
 }
 
-// parseRetryAfter convierte Retry-After en duración. Soporta el
+// parseRetryAfter convierte Retry-After en duraciÃ³n. Soporta el
 // formato de segundos (delay-seconds de RFC 7231); HTTP-date se
 // ignora (raro en APIs JSON).
 func parseRetryAfter(v string) time.Duration {

@@ -7,30 +7,30 @@ import (
 	"net/http"
 	"time"
 
-	parametros "RABBIT/HTTPClient/Parametros"
+	parametros "github.com/LeanCoder0718/Meteoryn/HTTPClient/Parametros"
 )
 
 // ============================================================
-// TRANSPORTE — FACTORY DE CLIENTES net/http
+// TRANSPORTE â€” FACTORY DE CLIENTES net/http
 // ============================================================
 //
 // newHTTPClient construye un *http.Client + *http.Transport por
-// sesión. Cada Session es dueña de su transporte: sus conexiones
+// sesiÃ³n. Cada Session es dueÃ±a de su transporte: sus conexiones
 // keep-alive, su pool de sockets y su cookie jar quedan aislados
 // del resto de sesiones (necesario para >1000 workers con proxies
 // y sticky sessions distintos).
 //
-// El proxy se configura vía http.ProxyURL: net/http soporta
+// El proxy se configura vÃ­a http.ProxyURL: net/http soporta
 // esquemas "http", "https" y "socks5"/"socks5h" de forma nativa.
 
-// newHTTPClient crea el cliente HTTP de una sesión.
+// newHTTPClient crea el cliente HTTP de una sesiÃ³n.
 //
-//   - proxy == nil → conexión directa.
-//   - mode == ConnFresh → DisableKeepAlives: cada request abre una
-//     conexión TCP+TLS nueva (rotación de IP por conexión en gateways
+//   - proxy == nil â†’ conexiÃ³n directa.
+//   - mode == ConnFresh â†’ DisableKeepAlives: cada request abre una
+//     conexiÃ³n TCP+TLS nueva (rotaciÃ³n de IP por conexiÃ³n en gateways
 //     residenciales sin sticky).
 //   - jar se asigna a client.Jar: net/http gestiona Cookie/Set-Cookie
-//     y redirects de forma automática.
+//     y redirects de forma automÃ¡tica.
 func newHTTPClient(
 	cfg *parametros.Config,
 	proxy *Entry,
@@ -73,7 +73,7 @@ func newHTTPClient(
 	if proxy != nil && proxy.Host != "" {
 		proxyURL, err := proxy.ProxyURL(cfg.Proxy.ProxyType)
 		if err != nil {
-			return nil, nil, fmt.Errorf("transport: proxy URL inválida: %w", err)
+			return nil, nil, fmt.Errorf("transport: proxy URL invÃ¡lida: %w", err)
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
 	}
@@ -84,7 +84,7 @@ func newHTTPClient(
 		Jar:       jar,
 	}
 
-	// Redirects: FollowRedirects=false → no seguir (devolver el 3xx).
+	// Redirects: FollowRedirects=false â†’ no seguir (devolver el 3xx).
 	if !cfg.Browser.FollowRedirects {
 		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
@@ -94,16 +94,16 @@ func newHTTPClient(
 	return client, transport, nil
 }
 
-// tlsConfigFor construye la config TLS según cfg.Transport.TLSVersion.
+// tlsConfigFor construye la config TLS segÃºn cfg.Transport.TLSVersion.
 // TLSAuto/TLS12/TLS13 se mapean a MinVersion/MaxVersion. InsecureSkipVerify
-// solo si está explícitamente activado.
+// solo si estÃ¡ explÃ­citamente activado.
 func tlsConfigFor(cfg *parametros.Config, tlsCache tls.ClientSessionCache) *tls.Config {
 	minV, maxV := tlsVersionBounds(cfg.Transport.TLSVersion)
 	return &tls.Config{
 		MinVersion:         minV,
 		MaxVersion:         maxV,
 		ClientSessionCache: tlsCache,
-		InsecureSkipVerify: cfg.Transport.InsecureSkipVerify, //nolint:gosec // decisión explícita del caller
+		InsecureSkipVerify: cfg.Transport.InsecureSkipVerify, //nolint:gosec // decisiÃ³n explÃ­cita del caller
 	}
 }
 

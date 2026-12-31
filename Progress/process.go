@@ -9,10 +9,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	GeoRoute "RABBIT/HTTPClient/Geo"
+	GeoRoute "github.com/LeanCoder0718/Meteoryn/HTTPClient/Geo"
 )
 
-// ProcessOption define una opción funcional para personalizar la ejecución de Process.
+// ProcessOption define una opciÃ³n funcional para personalizar la ejecuciÃ³n de Process.
 type ProcessOption func(*processConfig)
 
 type processConfig struct {
@@ -48,7 +48,7 @@ type processConfig struct {
 	keyboardCb            KeyboardActionCallback
 }
 
-// WithGeoSorting configura la agrupación y ordenamiento secuencial por país en slices en memoria.
+// WithGeoSorting configura la agrupaciÃ³n y ordenamiento secuencial por paÃ­s en slices en memoria.
 func WithGeoSorting(enabled bool, mode ...GeoRoute.SchedulingMode) ProcessOption {
 	return func(c *processConfig) {
 		c.enableGeoSorting = enabled
@@ -58,7 +58,7 @@ func WithGeoSorting(enabled bool, mode ...GeoRoute.SchedulingMode) ProcessOption
 	}
 }
 
-// WithWorkers define exactamente el número de workers pedido por el usuario (>0 sin recortes).
+// WithWorkers define exactamente el nÃºmero de workers pedido por el usuario (>0 sin recortes).
 func WithWorkers(n int) ProcessOption {
 	return func(c *processConfig) { c.numWorkers = n }
 }
@@ -68,17 +68,17 @@ func WithWorkload(w WorkloadType) ProcessOption {
 	return func(c *processConfig) { c.workload = w }
 }
 
-// WithChunkSize define el tamaño máximo inicial de líneas por chunk (default 1000).
+// WithChunkSize define el tamaÃ±o mÃ¡ximo inicial de lÃ­neas por chunk (default 1000).
 func WithChunkSize(sz int) ProcessOption {
 	return func(c *processConfig) { c.chunkSize = sz }
 }
 
-// WithMaxChunkSize define el tamaño máximo permitido por chunk en el scheduler y reader (default 1000).
+// WithMaxChunkSize define el tamaÃ±o mÃ¡ximo permitido por chunk en el scheduler y reader (default 1000).
 func WithMaxChunkSize(sz int) ProcessOption {
 	return func(c *processConfig) { c.chunkSize = sz }
 }
 
-// WithMaxLineBytes configura el límite máximo por línea al leer archivos (default 1 MB).
+// WithMaxLineBytes configura el lÃ­mite mÃ¡ximo por lÃ­nea al leer archivos (default 1 MB).
 func WithMaxLineBytes(n int) ProcessOption {
 	return func(c *processConfig) { c.maxLineBytes = n }
 }
@@ -88,25 +88,25 @@ func WithMemoryLimitMB(mb int) ProcessOption {
 	return func(c *processConfig) { c.memoryLimitMB = mb }
 }
 
-// WithFineCheckpoint habilita o deshabilita el tracking por línea en Tracker (default false).
+// WithFineCheckpoint habilita o deshabilita el tracking por lÃ­nea en Tracker (default false).
 func WithFineCheckpoint(enabled bool) ProcessOption {
 	return func(c *processConfig) { c.fineCheckpoint = enabled }
 }
 
-// WithMaxRetries define el número de rondas de reintento en lotes (default 1).
-// Estas rondas son el red de seguridad para líneas que ya agotaron sus
+// WithMaxRetries define el nÃºmero de rondas de reintento en lotes (default 1).
+// Estas rondas son el red de seguridad para lÃ­neas que ya agotaron sus
 // reintentos en caliente (WithInlineRetries) o fallaron sin clasificar.
 func WithMaxRetries(r int) ProcessOption {
 	return func(c *processConfig) { c.maxRetries = r }
 }
 
-// WithInlineRetries habilita reintentos en caliente: cuando una línea falla con
-// un error reintentable, el MISMO worker la reintenta ahí mismo con backoff
-// exponencial (base 100ms ×2 por intento, techo 5s) en vez de dejarla esperando
-// a la siguiente ronda multi-pass. Cada línea se reintenta de forma totalmente
+// WithInlineRetries habilita reintentos en caliente: cuando una lÃ­nea falla con
+// un error reintentable, el MISMO worker la reintenta ahÃ­ mismo con backoff
+// exponencial (base 100ms Ã—2 por intento, techo 5s) en vez de dejarla esperando
+// a la siguiente ronda multi-pass. Cada lÃ­nea se reintenta de forma totalmente
 // independiente; si agota los intentos, cae a la siguiente ronda como siempre.
-// attempts = reintentos extra por línea (0 = desactivado, default).
-// Usa el mismo clasificador de WithRetryClassifier; si no se definió, todos
+// attempts = reintentos extra por lÃ­nea (0 = desactivado, default).
+// Usa el mismo clasificador de WithRetryClassifier; si no se definiÃ³, todos
 // los errores se consideran reintentables.
 func WithInlineRetries(attempts int) ProcessOption {
 	return func(c *processConfig) {
@@ -127,7 +127,7 @@ func WithInlineRetryBackoff(base, max time.Duration) ProcessOption {
 	}
 }
 
-// WithRateLimit configura limitación de tasa por segundo (RPS) mediante Token Bucket.
+// WithRateLimit configura limitaciÃ³n de tasa por segundo (RPS) mediante Token Bucket.
 func WithRateLimit(rps int, burst ...int) ProcessOption {
 	return func(c *processConfig) {
 		c.rateLimitRPS = rps
@@ -137,7 +137,7 @@ func WithRateLimit(rps int, burst ...int) ProcessOption {
 	}
 }
 
-// WithAutoTune habilita o deshabilita el escalado ascendente automático cuando NumWorkers <= 0 (default false si el usuario pidió N).
+// WithAutoTune habilita o deshabilita el escalado ascendente automÃ¡tico cuando NumWorkers <= 0 (default false si el usuario pidiÃ³ N).
 func WithAutoTune(enabled bool) ProcessOption {
 	return func(c *processConfig) { c.enableAutoTune = enabled }
 }
@@ -152,7 +152,7 @@ func WithKeyboard(enabled bool, cb ...KeyboardActionCallback) ProcessOption {
 	}
 }
 
-// WithMetricsCounter vincula un contador de métricas externo como RABCOUNT.
+// WithMetricsCounter vincula un contador de mÃ©tricas externo como RABCOUNT.
 func WithMetricsCounter(counter MetricsCounterInterface) ProcessOption {
 	return func(c *processConfig) { c.metricsCounter = counter }
 }
@@ -162,7 +162,7 @@ func WithResultHandler(h ResultHandler) ProcessOption {
 	return func(c *processConfig) { c.resultHandler = h }
 }
 
-// WithLineResultHandler asigna un callback invocado por cada línea individual procesada.
+// WithLineResultHandler asigna un callback invocado por cada lÃ­nea individual procesada.
 func WithLineResultHandler(h func(lr LineResult) error) ProcessOption {
 	return func(c *processConfig) { c.lineHandler = h }
 }
@@ -172,7 +172,7 @@ func WithOnRoundTransition(fn func(round int, failedCount int)) ProcessOption {
 	return func(c *processConfig) { c.onRoundTransition = fn }
 }
 
-// WithProgressUpdate asigna un callback periódico para recibir estadísticas en tiempo real.
+// WithProgressUpdate asigna un callback periÃ³dico para recibir estadÃ­sticas en tiempo real.
 func WithProgressUpdate(fn func(stats Stats, lps uint64, workers int)) ProcessOption {
 	return func(c *processConfig) { c.onProgressUpdate = fn }
 }
@@ -183,11 +183,11 @@ func WithRetryClassifier(fn IsRetryableError) ProcessOption {
 }
 
 // WithCountryContext hace que el ctx entregado a ProcessFuncCtx ya incluya
-// el país detectado de la línea (GeoRoute.WithCountry), sin que el caller
+// el paÃ­s detectado de la lÃ­nea (GeoRoute.WithCountry), sin que el caller
 // tenga que envolverlo manualmente con line.Context(ctx). Pensado para
 // consumirlo con httpclient.Session + WithGeoRouting: basta llamar
 // session.Do(ctx, spec) dentro del processFn para que el proxy cambie de
-// país automáticamente según la línea. Solo aplica a ProcessCtx/NewWorkerPoolCtx.
+// paÃ­s automÃ¡ticamente segÃºn la lÃ­nea. Solo aplica a ProcessCtx/NewWorkerPoolCtx.
 func WithCountryContext() ProcessOption {
 	return func(c *processConfig) { c.injectCountryContext = true }
 }
@@ -225,7 +225,7 @@ type countryGroup struct {
 	items []string
 }
 
-// SortCombosByCountry agrupa y ordena una lista de combos según su país y el modo indicado.
+// SortCombosByCountry agrupa y ordena una lista de combos segÃºn su paÃ­s y el modo indicado.
 func SortCombosByCountry(combos []string, mode GeoRoute.SchedulingMode) ([]string, []string) {
 	if len(combos) == 0 {
 		return nil, nil
@@ -392,7 +392,7 @@ func estimateLinesAvgBytes(lines []Line) int {
 }
 
 // resolveReader transforma cualquier origen soportado en un ChunkReader streaming optimizado.
-// Para archivos en disco (string), SIEMPRE usa FileReader en una única goroutine de streaming sin cargar el archivo en RAM.
+// Para archivos en disco (string), SIEMPRE usa FileReader en una Ãºnica goroutine de streaming sin cargar el archivo en RAM.
 func resolveReader(source interface{}, cfg *processConfig, pool *ChunkPool, budget *memoryBudget, sched *AdaptiveScheduler) (ChunkReader, int, error) {
 	chunkSize := cfg.chunkSize
 	if chunkSize <= 0 {
@@ -447,7 +447,7 @@ func resolveReader(source interface{}, cfg *processConfig, pool *ChunkPool, budg
 	}
 }
 
-// startAutoTuner ajusta únicamente el escalado ascendente suave si el caller dejó NumWorkers <= 0.
+// startAutoTuner ajusta Ãºnicamente el escalado ascendente suave si el caller dejÃ³ NumWorkers <= 0.
 // Nunca llama a RemoveWorkers por CPU/latencia alta ni reduce por debajo de lo pedido por el usuario.
 func startAutoTuner(ctx context.Context, pipe *Pipeline, col *Collector, maxWorkers int) {
 	if pipe == nil || col == nil {
@@ -500,7 +500,7 @@ func startAutoTuner(ctx context.Context, pipe *Pipeline, col *Collector, maxWork
 	}()
 }
 
-// Process ejecuta el procesamiento masivo de combos/líneas con paralelismo real en Go.
+// Process ejecuta el procesamiento masivo de combos/lÃ­neas con paralelismo real en Go.
 // Si WithWorkers(N) fija N > 0, se lanzan exactamente N workers sin recortes ocultos.
 func Process(ctx context.Context, source interface{}, fn ProcessFunc, opts ...ProcessOption) (Stats, error) {
 	var ctxFn ProcessFuncCtx
@@ -512,7 +512,7 @@ func Process(ctx context.Context, source interface{}, fn ProcessFunc, opts ...Pr
 	return ProcessCtx(ctx, source, ctxFn, opts...)
 }
 
-// ProcessCtx ejecuta el procesamiento masivo pasando el context.Context de ejecución a cada invocación de fn.
+// ProcessCtx ejecuta el procesamiento masivo pasando el context.Context de ejecuciÃ³n a cada invocaciÃ³n de fn.
 func ProcessCtx(ctx context.Context, source interface{}, fn ProcessFuncCtx, opts ...ProcessOption) (Stats, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -652,7 +652,7 @@ func ProcessCtx(ctx context.Context, source interface{}, fn ProcessFuncCtx, opts
 		pipe.StartKeyboardListener(runCtx, cfg.keyboardCb)
 	}
 
-	// Solo escalar automáticamente hacia arriba si el caller no fijó manualmente un NumWorkers > 0
+	// Solo escalar automÃ¡ticamente hacia arriba si el caller no fijÃ³ manualmente un NumWorkers > 0
 	if cfg.enableAutoTune && !userRequestedWorkers {
 		maxCap := cfg.numWorkers * 2
 		if maxCap < 1000 {

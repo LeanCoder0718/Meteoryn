@@ -14,7 +14,8 @@ import (
 	"testing"
 	"time"
 
-	parametros "RABBIT/HTTPClient/Parametros"
+	Geo "github.com/LeanCoder0718/Meteoryn/HTTPClient/Geo"
+	parametros "github.com/LeanCoder0718/Meteoryn/HTTPClient/Parametros"
 )
 
 func TestHostRateLimiter_NoContentionBypass(t *testing.T) {
@@ -303,5 +304,67 @@ func TestSession_SpecMaxResponseBytesAndKeepAliveCleanIsolation(t *testing.T) {
 	defer res.Release()
 	if !res.Response.Truncated || len(res.Body) != 128 {
 		t.Fatalf("expected truncated 128-byte body, got truncated=%v len=%d", res.Response.Truncated, len(res.Body))
+	}
+}
+
+func TestSession_GeoCountryRestoreAndConfigureProxyOptions(t *testing.T) {
+	prevApply := Geo.ActiveApplyGeo
+	prevProvider := Geo.ActiveProviderConfig
+	defer func() {
+		Geo.ActiveApplyGeo = prevApply
+		Geo.ActiveProviderConfig = prevProvider
+	}()
+
+	Geo.ActiveApplyGeo = true
+	Geo.ActiveProviderConfig = Geo.BrightDataProviderConfig()
+
+	cfg := parametros.Default()
+	cfg.Proxy.Mode = parametros.ModeSticky
+	cfg.Proxy.StickySessionLength = 6
+
+	opts, cleanup, err := ConfigureProxyOptions(cfg, []string{"127.0.0.1:8080:user-country-US:pass"}, "http")
+	if err != nil {
+		t.Fatalf("ConfigureProxyOptions failed: %v", err)
+	}
+	defer cleanup()
+
+	s, err := NewSession(cfg, opts...)
+	if err != nil {
+		t.Fatalf("NewSession failed: %v", err)
+	}
+	defer s.Close()
+
+	s.mu.Lock()
+	baseUser := s.baseProxy.User
+	s.mu.Unlock()
+
+	// Apply FR
+	if err := s.applyGeoCountry(Geo.WithCountry(context.Background(), "FR")); err != nil {
+		t.Fatalf("applyGeoCountry FR failed: %v", err)
+	}
+	s.mu.Lock()
+	frUser := s.proxy.User
+	effFR := s.effectiveProxy().User
+	s.mu.Unlock()
+	if frUser == baseUser || effFR == frUser {
+		t.Fatalf("expected country FR + sticky token, got frUser=%q effFR=%q", frUser, effFR)
+	}
+
+	// RestoreBaseProxy (called on LifecycleManager release) restores clean base user instead of keeping FR
+	if err := s.RestoreBaseProxy(); err != nil {
+		t.Fatalf("RestoreBaseProxy failed: %v", err)
+	}
+	s.mu.Lock()
+	restoredUser := s.proxy.User
+	s.mu.Unlock()
+	if restoredUser != baseUser {
+		t.Fatalf("expected restored base user %q on RestoreBaseProxy, got %q", baseUser, restoredUser)
+	}
+
+	// Single-gateway RotateProxy must succeed (not quarantine the sole proxy)
+	for i := 0; i < 5; i++ {
+		if err := s.RotateProxy(context.Background()); err != nil {
+			t.Fatalf("RotateProxy %d on single gateway failed: %v", i, err)
+		}
 	}
 }

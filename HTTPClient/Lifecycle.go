@@ -7,25 +7,25 @@ import (
 	"sync/atomic"
 	"time"
 
-	parametros "RABBIT/HTTPClient/Parametros"
+	parametros "github.com/LeanCoder0718/Meteoryn/HTTPClient/Parametros"
 )
 
 // ============================================================
-// LIFECYCLE — POOL DE SESIONES CON SALUD Y ROTACIÓN
+// LIFECYCLE â€” POOL DE SESIONES CON SALUD Y ROTACIÃ“N
 // ============================================================
 //
 // LifecycleManager mantiene un pool de SessionHandle reutilizables.
 // Cada handle envuelve una Session (transporte + jar + proxy +
 // stickyID propios) con metadatos de ciclo de vida:
 //
-//	- MaxRequestsPerSession: peticiones máximas antes de rotar.
-//	- MaxSessionAge:         edad máxima antes de rotar.
+//	- MaxRequestsPerSession: peticiones mÃ¡ximas antes de rotar.
+//	- MaxSessionAge:         edad mÃ¡xima antes de rotar.
 //	- MaxConsecutiveErrors:  errores seguidos antes de destruir.
 //	- AutoResetOnRelease:    limpia cookies al liberar (entre combos).
-//	- EnablePreWarm:         crea sesión de reemplazo en background.
+//	- EnablePreWarm:         crea sesiÃ³n de reemplazo en background.
 //
 // Las sesiones NO sanas se retiran a una drainQueue que las cierra
-// de forma asíncrona, sin bloquear al worker que la descartó.
+// de forma asÃ­ncrona, sin bloquear al worker que la descartÃ³.
 
 // SessionHandle envuelve una Session con metadatos de ciclo de vida.
 type SessionHandle struct {
@@ -38,7 +38,7 @@ type SessionHandle struct {
 	IsRetired       atomic.Bool
 }
 
-// NewSessionHandle envuelve una sesión recién creada.
+// NewSessionHandle envuelve una sesiÃ³n reciÃ©n creada.
 func NewSessionHandle(s *Session) *SessionHandle {
 	return &SessionHandle{
 		Session:   s,
@@ -47,7 +47,7 @@ func NewSessionHandle(s *Session) *SessionHandle {
 	}
 }
 
-// IsHealthy evalúa si la sesión cumple la política de LifecycleConfig.
+// IsHealthy evalÃºa si la sesiÃ³n cumple la polÃ­tica de LifecycleConfig.
 func (h *SessionHandle) IsHealthy(cfg parametros.LifecycleConfig) bool {
 	if h == nil || h.IsRetired.Load() || h.Session == nil {
 		return false
@@ -74,7 +74,7 @@ type LifecycleManager struct {
 	closed    atomic.Bool
 	wg        sync.WaitGroup
 	prewarmWg sync.WaitGroup
-	drainMu   sync.Mutex // serializa envíos a drainQueue vs Close()
+	drainMu   sync.Mutex // serializa envÃ­os a drainQueue vs Close()
 
 	createdCount atomic.Uint64
 	reusedCount  atomic.Uint64
@@ -83,14 +83,14 @@ type LifecycleManager struct {
 }
 
 // NewLifecycleManager construye el gestor. poolSize acota el canal de
-// sesiones en espera; la creación bajo demanda no tiene tope propio
+// sesiones en espera; la creaciÃ³n bajo demanda no tiene tope propio
 // (la concurrencia real la limita workers.Pool).
 func NewLifecycleManager(cfg *parametros.Config, poolSize int, sessionOpts ...SessionOption) (*LifecycleManager, error) {
 	if cfg == nil {
 		cfg = parametros.Default()
 	}
 	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("lifecycle: config inválida: %w", err)
+		return nil, fmt.Errorf("lifecycle: config invÃ¡lida: %w", err)
 	}
 	if poolSize <= 0 {
 		poolSize = 10
@@ -109,7 +109,7 @@ func NewLifecycleManager(cfg *parametros.Config, poolSize int, sessionOpts ...Se
 	return m, nil
 }
 
-// Acquire obtiene una sesión sana: primero del pool (reuso), si no
+// Acquire obtiene una sesiÃ³n sana: primero del pool (reuso), si no
 // crea una nueva. Nunca bloquea indefinidamente: el ctx solo se
 // consulta antes de crear.
 func (m *LifecycleManager) Acquire(ctx context.Context) (*SessionHandle, error) {
@@ -127,7 +127,7 @@ func (m *LifecycleManager) Acquire(ctx context.Context) (*SessionHandle, error) 
 				m.reusedCount.Add(1)
 				return h, nil
 			}
-			// Sesión insana: retirarla y reintentar la adquisición
+			// SesiÃ³n insana: retirarla y reintentar la adquisiciÃ³n
 			// (otra del pool o una nueva).
 			m.retire(h)
 		default:
@@ -136,7 +136,7 @@ func (m *LifecycleManager) Acquire(ctx context.Context) (*SessionHandle, error) 
 	}
 }
 
-// createHandle construye una sesión nueva.
+// createHandle construye una sesiÃ³n nueva.
 func (m *LifecycleManager) createHandle() (*SessionHandle, error) {
 	s, err := NewSession(m.cfg, m.sessionOpts...)
 	if err != nil {
@@ -146,7 +146,7 @@ func (m *LifecycleManager) createHandle() (*SessionHandle, error) {
 	return NewSessionHandle(s), nil
 }
 
-// Release devuelve la sesión al pool o la retira si está insana.
+// Release devuelve la sesiÃ³n al pool o la retira si estÃ¡ insana.
 // execErr != nil cuenta como fallo para MaxConsecutiveErrors.
 // Debe llamarse exactamente una vez por Acquire.
 func (m *LifecycleManager) Release(h *SessionHandle, execErr error) {
@@ -154,9 +154,9 @@ func (m *LifecycleManager) Release(h *SessionHandle, execErr error) {
 		return
 	}
 	if m.closed.Load() {
-		// Manager cerrado: la sesión checked-out no vuelve al pool;
+		// Manager cerrado: la sesiÃ³n checked-out no vuelve al pool;
 		// hay que cerrarla inline o su transporte/conexiones quedan
-		// huérfanas hasta que el proceso termine.
+		// huÃ©rfanas hasta que el proceso termine.
 		if h.Session != nil {
 			h.Session.Close()
 		}
@@ -176,14 +176,15 @@ func (m *LifecycleManager) Release(h *SessionHandle, execErr error) {
 		}
 	}
 
-	// AutoResetOnRelease: la sesión vuelve al pool ya limpia —
+	// AutoResetOnRelease: la sesiÃ³n vuelve al pool ya limpia â€”
 	// cookies borradas y, si RotateIdentityOnReset, huella nueva
-	// (builder + stickyID + conexión). Así el próximo Acquire
-	// recibe una sesión lista sin estado del combo anterior.
+	// (builder + stickyID + conexiÃ³n). AsÃ­ el prÃ³ximo Acquire
+	// recibe una sesiÃ³n lista sin estado del combo anterior.
 	if execErr == nil && m.cfg.Lifecycle.AutoResetOnRelease && h.Session != nil {
 		if h.Session.Jar() != nil {
 			h.Session.Jar().Clear()
 		}
+		_ = h.Session.RestoreBaseProxy()
 		if m.cfg.Lifecycle.RotateIdentityOnReset {
 			_ = h.Session.RebuildIdentity()
 		}
@@ -195,9 +196,9 @@ func (m *LifecycleManager) Release(h *SessionHandle, execErr error) {
 	}
 
 	// Devolver al pool bajo drainMu: Close() drena el canal con el
-	// mismo lock, así ninguna sesión puede aterrizar en el pool
-	// después del drain (fuga de transporte). Si está lleno o el
-	// manager cerró entretanto, retirar/cerrar.
+	// mismo lock, asÃ­ ninguna sesiÃ³n puede aterrizar en el pool
+	// despuÃ©s del drain (fuga de transporte). Si estÃ¡ lleno o el
+	// manager cerrÃ³ entretanto, retirar/cerrar.
 	m.drainMu.Lock()
 	if m.closed.Load() {
 		m.drainMu.Unlock()
@@ -215,7 +216,7 @@ func (m *LifecycleManager) Release(h *SessionHandle, execErr error) {
 	}
 }
 
-// retire marca la sesión como retirada y la envía al drain asíncrono.
+// retire marca la sesiÃ³n como retirada y la envÃ­a al drain asÃ­ncrono.
 func (m *LifecycleManager) retire(h *SessionHandle) {
 	if h == nil || !h.IsRetired.CompareAndSwap(false, true) {
 		return
@@ -224,7 +225,7 @@ func (m *LifecycleManager) retire(h *SessionHandle) {
 
 	m.drainMu.Lock()
 	if m.closed.Load() {
-		// Close() ya drenó/cerró el canal: cerrar inline.
+		// Close() ya drenÃ³/cerrÃ³ el canal: cerrar inline.
 		m.drainMu.Unlock()
 		if h.Session != nil {
 			h.Session.Close()
@@ -242,9 +243,9 @@ func (m *LifecycleManager) retire(h *SessionHandle) {
 		}
 	}
 
-	// Prewarm: crear reemplazo en background si está habilitado.
-	// El envío al pool va bajo drainMu + recheck de closed: si el
-	// manager cerró mientras la sesión se creaba, se cierra inline
+	// Prewarm: crear reemplazo en background si estÃ¡ habilitado.
+	// El envÃ­o al pool va bajo drainMu + recheck de closed: si el
+	// manager cerrÃ³ mientras la sesiÃ³n se creaba, se cierra inline
 	// en vez de quedar varada en el canal (fuga).
 	if m.cfg.Lifecycle.EnablePreWarm {
 		m.drainMu.Lock()
@@ -281,7 +282,7 @@ func (m *LifecycleManager) retire(h *SessionHandle) {
 	}
 }
 
-// drainWorker cierra sesiones retiradas de forma asíncrona.
+// drainWorker cierra sesiones retiradas de forma asÃ­ncrona.
 func (m *LifecycleManager) drainWorker() {
 	defer m.wg.Done()
 	for h := range m.drainQueue {
@@ -292,7 +293,7 @@ func (m *LifecycleManager) drainWorker() {
 }
 
 // FlushSessions purga todas las sesiones en espera y devuelve
-// cuántas se cerraron. Útil entre rondas de reintento.
+// cuÃ¡ntas se cerraron. Ãštil entre rondas de reintento.
 func (m *LifecycleManager) FlushSessions() int {
 	if m.closed.Load() {
 		return 0
@@ -319,10 +320,10 @@ func (m *LifecycleManager) Stats() (created, reused, retired, prewarmed uint64) 
 	return m.createdCount.Load(), m.reusedCount.Load(), m.retiredCount.Load(), m.preWarmCount.Load()
 }
 
-// PoolLen estima cuántas sesiones sanas hay en espera.
+// PoolLen estima cuÃ¡ntas sesiones sanas hay en espera.
 func (m *LifecycleManager) PoolLen() int { return len(m.pool) }
 
-// Close cierra el manager: drena el pool, vacía el drainQueue y
+// Close cierra el manager: drena el pool, vacÃ­a el drainQueue y
 // espera al worker de drenaje.
 func (m *LifecycleManager) Close() {
 	if !m.closed.CompareAndSwap(false, true) {
@@ -330,9 +331,9 @@ func (m *LifecycleManager) Close() {
 	}
 
 	// Cerrar todas las sesiones en espera y las retiradas pendientes.
-	// drainMu se mantiene durante TODO el drenaje: los envíos a
+	// drainMu se mantiene durante TODO el drenaje: los envÃ­os a
 	// pool/drainQueue (Release, retire, prewarm) recheckean closed
-	// bajo el mismo lock, así ninguna sesión puede quedar varada en
+	// bajo el mismo lock, asÃ­ ninguna sesiÃ³n puede quedar varada en
 	// un canal ya drenado.
 	m.drainMu.Lock()
 	for {
