@@ -84,11 +84,23 @@ func newHTTPClient(
 		Jar:       jar,
 	}
 
-	// Redirects: FollowRedirects=false â†’ no seguir (devolver el 3xx).
-	if !cfg.Browser.FollowRedirects {
-		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+	// Redirects: respeta Spec.FollowRedirects si viene en ctx; en caso contrario usa cfg.Browser.FollowRedirects.
+	defaultFollow := cfg.Browser.FollowRedirects
+	const maxRedirects = 10
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		follow := defaultFollow
+		if req != nil {
+			if override, ok := followRedirectsFromContext(req.Context()); ok {
+				follow = override
+			}
+		}
+		if !follow {
 			return http.ErrUseLastResponse
 		}
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("transport: máximo de redirects excedido (%d)", maxRedirects)
+		}
+		return nil
 	}
 
 	return client, transport, nil

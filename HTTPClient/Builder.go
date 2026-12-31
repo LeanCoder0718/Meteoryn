@@ -151,6 +151,12 @@ func (b *Builder) Build(spec *Spec) (*http.Request, error) {
 		}
 	}
 
+	// Evitar que stdlib envíe "Go-http-client/1.1" en KindRaw cuando el caller
+	// no indicó un User-Agent explícito.
+	if req.Header.Get("User-Agent") == "" && b.id.UserAgent != "" {
+		req.Header.Set("User-Agent", b.id.UserAgent)
+	}
+
 	return req, nil
 }
 

@@ -633,6 +633,20 @@ func (s *Session) Close() {
 
 // errRequestBuild marca errores de construcciÃ³n de la peticiÃ³n:
 // nunca son reintentables (URL invÃ¡lida, spec malformado).
+type followRedirectsCtxKey struct{}
+
+func contextWithFollowRedirects(ctx context.Context, follow bool) context.Context {
+	return context.WithValue(ctx, followRedirectsCtxKey{}, follow)
+}
+
+func followRedirectsFromContext(ctx context.Context) (bool, bool) {
+	if ctx == nil {
+		return false, false
+	}
+	v, ok := ctx.Value(followRedirectsCtxKey{}).(bool)
+	return v, ok
+}
+
 var errRequestBuild = errors.New("session: error construyendo request")
 
 // Do ejecuta spec con reintentos segÃºn cfg.Retry y el clasificador
@@ -821,8 +835,13 @@ func (s *Session) doOnce(ctx context.Context, spec *Spec, attempt int) (*Result,
 
 	sentBytes := estimateRequestBytes(req, len(spec.Body))
 
+	reqCtx := ctx
+	if spec.FollowRedirects != nil {
+		reqCtx = contextWithFollowRedirects(reqCtx, *spec.FollowRedirects)
+	}
+
 	start := time.Now()
-	resp, err := client.Do(req.WithContext(ctx))
+	resp, err := client.Do(req.WithContext(reqCtx))
 	elapsed := time.Since(start)
 
 	if err != nil {

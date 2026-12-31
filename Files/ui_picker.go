@@ -31,7 +31,7 @@ func defaultUIConfig() UIConfig {
 	id := func(a ...interface{}) string { return fmt.Sprint(a...) }
 	return UIConfig{
 		English: true,
-		Divider: strings.Repeat("-", 60),
+		Divider: "  " + strings.Repeat("─", 60),
 		Primary: id,
 		Border:  id,
 		Accent:  id,
@@ -77,7 +77,15 @@ func getUIConfig() UIConfig {
 	return c
 }
 
-// OpenCombo solicita un archivo de combos mediante diÃ¡logo del sistema o stdin.
+// PrintDivider imprime una línea separadora visual coherente con el tema configurado.
+func PrintDivider() {
+	cfg := getUIConfig()
+	fmt.Println()
+	fmt.Println(cfg.Divider)
+	fmt.Println()
+}
+
+// OpenCombo solicita un archivo de combos mediante diálogo del sistema o stdin.
 func OpenCombo() string {
 	path, ok := openFileDialog("Select Combo File", "Text files (*.txt)\x00*.txt\x00All files (*.*)\x00*.*\x00\x00")
 	if ok && path != "" {
@@ -86,7 +94,7 @@ func OpenCombo() string {
 	return promptLine("Combo file path")
 }
 
-// OpenProxy solicita un archivo de proxies y carga las lÃ­neas vÃ¡lidas no vacÃ­as.
+// OpenProxy solicita un archivo de proxies y carga las líneas válidas no vacías.
 func OpenProxy() (string, []string, error) {
 	path, ok := openFileDialog("Select Proxy File", "Text files (*.txt)\x00*.txt\x00All files (*.*)\x00*.*\x00\x00")
 	if !ok || path == "" {
@@ -103,7 +111,7 @@ func OpenProxy() (string, []string, error) {
 	return path, lines, nil
 }
 
-// LoadComboFromFile carga todas las lÃ­neas limpias no vacÃ­as de un archivo.
+// LoadComboFromFile carga todas las líneas limpias no vacías de un archivo.
 func LoadComboFromFile(path string) ([]string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -126,11 +134,13 @@ func LoadComboFromFile(path string) ([]string, error) {
 // SelectProxy pregunta al usuario tipo/modo de proxy y carga los proxies si aplica.
 func SelectProxy() (string, []string, string, error) {
 	cfg := getUIConfig()
-	fmt.Println(cfg.Divider)
+	PrintDivider()
 	fmt.Println(cfg.Primary("  PROXY CONFIGURATION"))
+	fmt.Println()
 	fmt.Println(cfg.White("  [1] HTTP / HTTPS Proxies"))
 	fmt.Println(cfg.White("  [2] SOCKS5 Proxies"))
 	fmt.Println(cfg.White("  [3] Proxyless (Direct)"))
+	fmt.Println()
 	choice := promptDefault("Select proxy type (1-3)", "1")
 
 	proxyType := "http"
@@ -144,6 +154,9 @@ func SelectProxy() (string, []string, string, error) {
 		proxyType = "http"
 	}
 
+	PrintDivider()
+	fmt.Println(cfg.Primary("  SELECT PROXY LIST"))
+	fmt.Println()
 	path, proxies, err := OpenProxy()
 	if err != nil || len(proxies) == 0 {
 		if err != nil {
@@ -153,20 +166,41 @@ func SelectProxy() (string, []string, string, error) {
 		return "", nil, "direct", nil
 	}
 
-	fmt.Println(cfg.Info("  Geo-Routing Mode:"))
+	PrintDivider()
+	fmt.Println(cfg.Primary("  GEO-ROUTING MODE"))
+	fmt.Println()
 	fmt.Println(cfg.White("  [1] Auto Geo-Route (rewrite country tag per combo)"))
 	fmt.Println(cfg.White("  [2] Direct Pool / Fixed Gateway (no country rewrite)"))
+	fmt.Println()
 	geoChoice := promptDefault("Select routing mode (1-2)", "1")
 	Geo.ActiveApplyGeo = strings.TrimSpace(geoChoice) != "2"
 
 	return path, proxies, proxyType, nil
 }
 
-// UIStart ejecuta el flujo interactivo de inicio: combos, proxies, threads y protocolo.
+// UIStart ejecuta el flujo interactivo ordenado y con separadores visuales:
+// 1) Workers/Threads, 2) Archivo de combos, 3) Configuración de Proxy y Geo-Routing.
 func UIStart() (comboPath string, proxyList []string, threads int, proxyType string) {
 	cfg := getUIConfig()
-	fmt.Println(cfg.Divider)
+
+	// Paso 1: Workers / Threads
+	PrintDivider()
+	fmt.Println(cfg.Primary("  WORKERS / THREADS"))
+	fmt.Println()
+	rawThreads := promptDefault("Threads (1-5000)", "500")
+	threads, convErr := strconv.Atoi(strings.TrimSpace(rawThreads))
+	if convErr != nil || threads <= 0 {
+		threads = 500
+	}
+	if threads > 5000 {
+		threads = 5000
+	}
+	fmt.Println(cfg.Success(fmt.Sprintf("  ✓ Workers set to: %d", threads)))
+
+	// Paso 2: Selección de Combo List
+	PrintDivider()
 	fmt.Println(cfg.Primary("  SELECT COMBO LIST"))
+	fmt.Println()
 	for {
 		comboPath = OpenCombo()
 		if comboPath != "" {
@@ -176,27 +210,20 @@ func UIStart() (comboPath string, proxyList []string, threads int, proxyType str
 		}
 		fmt.Println(cfg.Accent("  Invalid combo file path. Try again."))
 	}
-
 	lines, _ := FastCountLines(comboPath)
-	fmt.Println(cfg.Success(fmt.Sprintf("  Loaded combo path: %s (%s lines)", comboPath, formatCommaInt64(lines))))
+	fmt.Println(cfg.Success(fmt.Sprintf("  ✓ Loaded combo path: %s (%s lines)", comboPath, formatCommaInt64(lines))))
 
+	// Paso 3: Proxy & Geo-Routing
 	_, proxyList, proxyType, err := SelectProxy()
+	fmt.Println()
 	if err != nil {
-		fmt.Println(cfg.Accent(fmt.Sprintf("  Warning loading proxies: %v (continuing proxyless)", err)))
+		fmt.Println(cfg.Accent(fmt.Sprintf("  ! Warning loading proxies: %v (continuing proxyless)", err)))
 		proxyList = nil
 		proxyType = "direct"
 	} else {
-		fmt.Println(cfg.Success(fmt.Sprintf("  Proxies loaded: %d (%s, GeoRouting=%v)", len(proxyList), strings.ToUpper(proxyType), Geo.ActiveApplyGeo)))
+		fmt.Println(cfg.Success(fmt.Sprintf("  ✓ Proxies loaded: %d (%s, GeoRouting=%v)", len(proxyList), strings.ToUpper(proxyType), Geo.ActiveApplyGeo)))
 	}
 
-	rawThreads := promptDefault("Threads (1-5000)", "500")
-	threads, convErr := strconv.Atoi(strings.TrimSpace(rawThreads))
-	if convErr != nil || threads <= 0 {
-		threads = 500
-	}
-	if threads > 5000 {
-		threads = 5000
-	}
 	return comboPath, proxyList, threads, proxyType
 }
 
@@ -204,14 +231,14 @@ var stdinReader = bufio.NewReader(os.Stdin)
 
 func promptLine(label string) string {
 	cfg := getUIConfig()
-	fmt.Printf("  %s: ", cfg.Info(label))
+	fmt.Printf("  %s %s: ", cfg.Accent("▸"), cfg.Info(label))
 	text, _ := stdinReader.ReadString('\n')
 	return strings.Trim(strings.TrimSpace(text), "\"'")
 }
 
 func promptDefault(label, def string) string {
 	cfg := getUIConfig()
-	fmt.Printf("  %s [%s]: ", cfg.Info(label), cfg.Accent(def))
+	fmt.Printf("  %s %s [%s]: ", cfg.Accent("▸"), cfg.Info(label), cfg.Accent(def))
 	text, _ := stdinReader.ReadString('\n')
 	val := strings.Trim(strings.TrimSpace(text), "\"'")
 	if val == "" {
