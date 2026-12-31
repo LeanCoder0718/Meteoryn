@@ -60,7 +60,7 @@ func main() {
 	Geo.ActiveApplyGeo = geoEnabled
 
 	// ---- Config del stack HTTP ----
-	cfg := parametros.TuneForWorkers(parametros.Default(), totalWorkers)
+	cfg := parametros.TuneForWorkers(parametros.Default(), totalWorkers,false)
 	cfg.Retry.BodyMatch = []string{"not available in your country", "no estÃ¡ disponible en tu paÃ­s"}
 	cfg.Retry.BodyMatchIgnoreCase = true
 

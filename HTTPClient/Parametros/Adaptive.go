@@ -1,6 +1,8 @@
 package parametros
 
-import "time"
+import (
+	"time"
+)
 
 // ============================================================
 // ADAPTIVE — TUNING AUTOMÁTICO POR CONCURRENCIA
@@ -54,12 +56,12 @@ const (
 // No impone techos artificiales de RPS (RateLimitGlobalPerSec / RateLimitPerHost
 // permanecen en 0 salvo que el caller los haya fijado explícitamente) para que
 // AutoThrottle y la latencia real del proxy regulen el throughput máximo.
-func TuneForWorkers(cfg *Config, workers int) *Config {
+func TuneForWorkers(cfg *Config, workers int, debug bool) *Config {
 	if cfg == nil {
 		cfg = Default()
 	}
 	out := cfg.Clone()
-
+	out.Debug = debug
 	if workers <= 0 {
 		workers = 1
 	}
