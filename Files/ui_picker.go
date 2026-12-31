@@ -158,13 +158,15 @@ func SelectProxy() (string, []string, string, error) {
 	fmt.Println(cfg.Primary("  SELECT PROXY LIST"))
 	fmt.Println()
 	path, proxies, err := OpenProxy()
-	if err != nil || len(proxies) == 0 {
-		if err != nil {
-			return path, nil, proxyType, err
-		}
+	if err != nil {
+		return path, nil, proxyType, err
+	}
+	if len(proxies) == 0 {
+		fmt.Println(cfg.Accent("  ! No proxies selected — switching to Direct (proxyless) mode"))
 		Geo.ActiveApplyGeo = false
 		return "", nil, "direct", nil
 	}
+	fmt.Println(cfg.Success(fmt.Sprintf("  ✓ Loaded proxy path: %s (%s proxies)", path, formatCompactCount(int64(len(proxies))))))
 
 	PrintDivider()
 	fmt.Println(cfg.Primary("  GEO-ROUTING MODE"))
@@ -211,17 +213,20 @@ func UIStart() (comboPath string, proxyList []string, threads int, proxyType str
 		fmt.Println(cfg.Accent("  Invalid combo file path. Try again."))
 	}
 	lines, _ := FastCountLines(comboPath)
-	fmt.Println(cfg.Success(fmt.Sprintf("  ✓ Loaded combo path: %s (%s lines)", comboPath, formatCommaInt64(lines))))
+	fmt.Println(cfg.Success(fmt.Sprintf("  ✓ Loaded combo path: %s (%s lines)", comboPath, formatCompactCount(lines))))
 
 	// Paso 3: Proxy & Geo-Routing
-	_, proxyList, proxyType, err := SelectProxy()
+	proxyPath, proxyList, proxyType, err := SelectProxy()
 	fmt.Println()
 	if err != nil {
 		fmt.Println(cfg.Accent(fmt.Sprintf("  ! Warning loading proxies: %v (continuing proxyless)", err)))
 		proxyList = nil
 		proxyType = "direct"
+	} else if len(proxyList) == 0 {
+		fmt.Println(cfg.Success("  ✓ Proxy mode: Direct (proxyless)"))
 	} else {
-		fmt.Println(cfg.Success(fmt.Sprintf("  ✓ Proxies loaded: %d (%s, GeoRouting=%v)", len(proxyList), strings.ToUpper(proxyType), Geo.ActiveApplyGeo)))
+		fmt.Println(cfg.Success(fmt.Sprintf("  ✓ Proxies ready: %s (%s proxies, %s, GeoRouting=%v)",
+			proxyPath, formatCompactCount(int64(len(proxyList))), strings.ToUpper(proxyType), Geo.ActiveApplyGeo)))
 	}
 
 	return comboPath, proxyList, threads, proxyType
@@ -247,24 +252,26 @@ func promptDefault(label, def string) string {
 	return val
 }
 
-func formatCommaInt64(n int64) string {
-	s := strconv.FormatInt(n, 10)
-	if len(s) <= 3 {
-		return s
+func formatCompactCount(n int64) string {
+	if n < 0 {
+		return "-" + formatCompactCount(-n)
 	}
-	var b strings.Builder
-	rem := len(s) % 3
-	if rem > 0 {
-		b.WriteString(s[:rem])
-		if len(s) > rem {
-			b.WriteByte(',')
+	if n < 10_000 {
+		return strconv.FormatInt(n, 10)
+	}
+	formatUnit := func(val float64, decimals int, unit string) string {
+		s := strconv.FormatFloat(val, 'f', decimals, 64)
+		if strings.Contains(s, ".") {
+			s = strings.TrimRight(s, "0")
+			s = strings.TrimRight(s, ".")
 		}
+		return s + unit
 	}
-	for i := rem; i < len(s); i += 3 {
-		b.WriteString(s[i : i+3])
-		if i+3 < len(s) {
-			b.WriteByte(',')
-		}
+	if n < 1_000_000 {
+		return formatUnit(float64(n)/1_000.0, 1, "K")
 	}
-	return b.String()
+	if n < 1_000_000_000 {
+		return formatUnit(float64(n)/1_000_000.0, 2, "M")
+	}
+	return formatUnit(float64(n)/1_000_000_000.0, 2, "B")
 }
