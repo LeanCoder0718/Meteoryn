@@ -209,10 +209,10 @@ func Default() *Config {
 			ShareCookiesAcrossSubdomains: false,
 		},
 		Retry: retry.RetryConfig{
-			MaxRetries:   3,
-			MaxAttempts:  4, // Contrato: 3 reintentos = 1 intento inicial + 3 reintentos = 4 intentos en total
-			WaitMin:      1 * time.Second,
-			WaitMax:      5 * time.Second,
+			MaxRetries:   1,
+			MaxAttempts:  2, // 1 intento inicial + 1 reintento: evita multiplicar tráfico por proxy
+			WaitMin:      150 * time.Millisecond,
+			WaitMax:      2 * time.Second,
 			JitterFactor: 0.2,
 		},
 		Proxy: ProxyConfig{
@@ -235,11 +235,11 @@ func Default() *Config {
 			DisableKeepAlives:      false,
 			DisableCompression:     false,
 			MaxResponseHeaderBytes: 1 << 20, // 1MB
-			MaxResponseBodyBytes:   4 * 1024 * 1024,
+			MaxResponseBodyBytes:   256 * 1024,
 			TLSHandshakeTimeout:    10 * time.Second,
 		},
 		Browser: BrowserConfig{
-			FollowRedirects: true,
+			FollowRedirects: false, // evita descargar redirecciones inesperadas sobre el proxy
 		},
 		Worker: WorkerConfig{
 			RateLimitPerHost:       0, // sin techo artificial; AutoThrottle y CircuitBreaker regulan la carga

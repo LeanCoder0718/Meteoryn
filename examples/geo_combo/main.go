@@ -61,8 +61,6 @@ func main() {
 
 	// ---- Config del stack HTTP ----
 	cfg := parametros.TuneForWorkers(parametros.Default(), totalWorkers)
-	cfg.Retry.MaxAttempts = 2 // 1 intento + 1 retry HTTP; Progress gestiona reintentos adicionales sin multiplicar tráfico
-	cfg.Retry.MaxRetries = 1
 	cfg.Retry.BodyMatch = []string{"not available in your country", "no está disponible en tu país"}
 	cfg.Retry.BodyMatchIgnoreCase = true
 

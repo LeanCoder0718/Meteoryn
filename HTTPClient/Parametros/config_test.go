@@ -50,4 +50,13 @@ func TestTuneForWorkers_5000MaxProxySpeedDefaults(t *testing.T) {
 		t.Fatalf("expected AutoResetOnRelease=true and RotateIdentityOnReset=false, got reset=%v rotate=%v",
 			cfg.Lifecycle.AutoResetOnRelease, cfg.Lifecycle.RotateIdentityOnReset)
 	}
+	if cfg.Browser.FollowRedirects {
+		t.Fatal("expected FollowRedirects=false in Default()")
+	}
+	if cfg.Transport.MaxResponseBodyBytes != 256*1024 {
+		t.Fatalf("MaxResponseBodyBytes = %d, want %d", cfg.Transport.MaxResponseBodyBytes, 256*1024)
+	}
+	if cfg.Retry.MaxAttempts != 2 || cfg.Retry.MaxRetries != 1 || cfg.Retry.WaitMin != 150*time.Millisecond || cfg.Retry.WaitMax != 2*time.Second {
+		t.Fatalf("unexpected Retry defaults: %+v", cfg.Retry)
+	}
 }
